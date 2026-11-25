@@ -16,6 +16,9 @@ pub fn run() {
                 )?;
             }
 
+            // Native SQLite Plugin for 100% offline local database
+            app.handle().plugin(tauri_plugin_sql::Builder::default().build())?;
+
             // Native System Tray / Menu Bar widget
             let show_item = MenuItem::with_id(app, "show", "Show AcademiaSync", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit AcademiaSync", true, None::<&str>)?;

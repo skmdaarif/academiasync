@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { StudentData, UserAccount, Course, MidSemCatchupData, MidSemCatchupTask, MidSemCatchupExam, TaskPriority, ExamCategory } from '../types';
 import { THEMES } from '../styles/themes';
 import { getLocalDateString } from '../utils/timeUtils';
-import { X, User, BookOpen, Trash2, Check, RotateCcw, Edit3, Database, Award, Sparkles, Plus, ClipboardList, FileText, CheckSquare, ChevronDown, ChevronUp } from 'lucide-react';
+import { X, User, BookOpen, Trash2, Check, RotateCcw, Edit3, Database, Award, Sparkles, Plus, ClipboardList, FileText, CheckSquare, ChevronDown, ChevronUp, Lock } from 'lucide-react';
 
 interface SettingsModalProps {
   user: UserAccount;
@@ -788,6 +788,57 @@ export function SettingsModal({
             </select>
             <p className="text-[10px] text-slate-400 mt-1">
               Configure according to your university regulations (e.g. SRM / Amity / Manipal vs VTU / Anna Univ).
+            </p>
+          </div>
+
+          {/* Quick Switch Security PIN */}
+          <div className="p-3.5 rounded-2xl bg-indigo-950/30 border border-indigo-500/20 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-bold text-indigo-300 flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 text-indigo-400" />
+                Security & Quick Switch PIN
+              </label>
+              {formData.pin && (
+                <button
+                  type="button"
+                  onClick={() => setFormData({ ...formData, pin: '', requirePinOnSwitch: false })}
+                  className="text-[10px] text-rose-400 hover:text-rose-300 font-medium"
+                >
+                  Remove PIN
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+              <div>
+                <input
+                  type="password"
+                  maxLength={6}
+                  placeholder="Set 4-digit PIN (optional)"
+                  value={formData.pin || ''}
+                  onChange={(e) => {
+                    const cleaned = e.target.value.replace(/\D/g, '').slice(0, 6);
+                    setFormData({
+                      ...formData,
+                      pin: cleaned,
+                      requirePinOnSwitch: cleaned.length > 0 ? (formData.requirePinOnSwitch ?? true) : false,
+                    });
+                  }}
+                  className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white font-mono tracking-widest text-center focus:outline-none placeholder:text-slate-500 placeholder:tracking-normal placeholder:text-xs"
+                />
+              </div>
+              <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-300 select-none">
+                <input
+                  type="checkbox"
+                  checked={Boolean(formData.requirePinOnSwitch)}
+                  disabled={!formData.pin}
+                  onChange={(e) => setFormData({ ...formData, requirePinOnSwitch: e.target.checked })}
+                  className="rounded border-white/20 bg-white/5 text-indigo-500 focus:ring-0 disabled:opacity-40"
+                />
+                <span>Require PIN when switching to this profile</span>
+              </label>
+            </div>
+            <p className="text-[10px] text-slate-400">
+              When enabled, other users on this computer must enter your PIN to view or modify your academic data.
             </p>
           </div>
 

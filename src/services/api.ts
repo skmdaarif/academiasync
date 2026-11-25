@@ -1,5 +1,35 @@
 import { UserAccount, StudentData, Course, TimeSlot, Task, AttendanceStatus, AttendanceRecord, AcademicSemester, AdmissionType, Exam, AcademicHoliday, ScheduleOverride, MidSemCatchupData } from '../types';
 import { getLocalDateString } from '../utils/timeUtils';
+import { isNativeApp } from './platform';
+import {
+  nativeGetUsers,
+  nativeSaveUser,
+  nativeDeleteUser,
+  nativeFetchStudentData,
+  nativeAddCourse,
+  nativeUpdateCourse,
+  nativeDeleteCourse,
+  nativeAddTimeSlot,
+  nativeUpdateTimeSlot,
+  nativeDeleteTimeSlot,
+  nativeAddTask,
+  nativeUpdateTask,
+  nativeDeleteTask,
+  nativeLogAttendance,
+  nativeDeleteAttendanceRecord,
+  nativeAddExam,
+  nativeUpdateExam,
+  nativeDeleteExam,
+  nativeAddHoliday,
+  nativeDeleteHoliday,
+  nativeAddScheduleOverride,
+  nativeDeleteScheduleOverride,
+  nativeUpdateProfile,
+  nativeWipeData,
+  nativeBackfillSemesters,
+  nativePromoteSemester,
+  nativeApplyMidSemCatchup
+} from './nativeDb';
 
 const API_BASE = '/api';
 const TOKEN_KEY = 'academiasync_auth_token';
@@ -104,6 +134,9 @@ export function saveLocalStudentData(userId: string, data: StudentData) {
 // ----------------------------------------------------------------------------
 
 export async function apiCheckHealth(): Promise<{ isOnline: boolean; mode: 'sqlite' | 'local'; message?: string }> {
+  if (isNativeApp()) {
+    return { isOnline: true, mode: 'sqlite', message: 'Tauri Native SQLite Engine' };
+  }
   try {
     const res = await fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(2500) });
     if (!res.ok) return { isOnline: false, mode: 'local' };
@@ -117,7 +150,9 @@ export async function apiCheckHealth(): Promise<{ isOnline: boolean; mode: 'sqli
 export interface RegisterPayload {
   name: string;
   email: string;
-  password: string;
+  password?: string;
+  pin?: string;
+  requirePinOnSwitch?: boolean;
   country: string;
   collegeName: string;
   branch: string;
@@ -135,6 +170,68 @@ export interface RegisterPayload {
 }
 
 export async function apiRegister(payload: RegisterPayload): Promise<{ success: boolean; error?: string; token?: string; user?: UserAccount; data?: StudentData; mode: 'sqlite' | 'local' }> {
+  if (isNativeApp()) {
+    try {
+      const localId = `u_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+      const parsedSem = parseInt(String(payload.semester).replace(/\D/g, ''), 10) || 1;
+      const admissionType = payload.admissionType || (parsedSem > 1 ? 'continuing' : 'fresh');
+
+      const newUser: UserAccount = {
+        id: localId,
+        name: payload.name.trim(),
+        email: payload.email.trim().toLowerCase(),
+        country: payload.country || 'India',
+        collegeName: payload.collegeName || 'University',
+        branch: payload.branch || 'Computer Science',
+        degreeType: payload.degreeType || 'B.Tech / B.E.',
+        semester: payload.semester || `Semester ${parsedSem}`,
+        totalSemesters: 8,
+        admissionType,
+        activeSemesterNumber: parsedSem,
+        semesterStartDate: payload.semesterStartDate,
+        classesEndDate: payload.classesEndDate,
+        collegeMinAttendance: payload.collegeMinAttendance || payload.targetAttendance || 75,
+        personalGoalAttendance: payload.personalGoalAttendance || Math.max(85, payload.collegeMinAttendance || payload.targetAttendance || 75),
+        targetAttendance: payload.collegeMinAttendance || payload.targetAttendance || 75,
+        theme: 'dark-slate',
+        staySignedIn: payload.staySignedIn ?? true,
+        pin: payload.pin,
+        requirePinOnSwitch: Boolean(payload.pin),
+        storageMode: 'sqlite',
+      };
+
+      await nativeSaveUser(newUser);
+
+      if (payload.backfilledSemesters && payload.backfilledSemesters.length > 0) {
+        await nativeBackfillSemesters(localId, payload.backfilledSemesters);
+      } else {
+        await nativeBackfillSemesters(localId, [{
+          id: `sem_${Date.now()}_${parsedSem}`,
+          userId: localId,
+          semesterNumber: parsedSem,
+          title: payload.semester || `Semester ${parsedSem}`,
+          status: 'active',
+          creditsEarned: 0,
+          startDate: getLocalDateString(),
+        }]);
+      }
+
+      if (payload.midSemCatchup) {
+        await nativeApplyMidSemCatchup(localId, payload.midSemCatchup);
+      }
+
+      const data = await nativeFetchStudentData(localId);
+      return {
+        success: true,
+        user: newUser,
+        data,
+        mode: 'sqlite',
+      };
+    } catch (err: any) {
+      console.error('Native registration error:', err);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/auth/register`, {
       method: 'POST',
@@ -177,6 +274,8 @@ export async function apiRegister(payload: RegisterPayload): Promise<{ success: 
     targetAttendance: payload.collegeMinAttendance || payload.targetAttendance || 75,
     theme: 'dark-slate',
     staySignedIn: payload.staySignedIn ?? true,
+    pin: payload.pin,
+    requirePinOnSwitch: Boolean(payload.pin),
     storageMode: 'local',
   };
 
@@ -271,6 +370,26 @@ export async function apiRegister(payload: RegisterPayload): Promise<{ success: 
 }
 
 export async function apiLogin(email: string, password: string, staySignedIn?: boolean): Promise<{ success: boolean; error?: string; token?: string; user?: UserAccount; data?: StudentData; mode: 'sqlite' | 'local' }> {
+  if (isNativeApp()) {
+    try {
+      const users = await nativeGetUsers();
+      const normalized = email.trim().toLowerCase();
+      const matched = users.find((u) => u.email === normalized);
+      if (matched) {
+        matched.staySignedIn = staySignedIn ?? true;
+        const data = await nativeFetchStudentData(matched.id);
+        return {
+          success: true,
+          user: matched,
+          data,
+          mode: 'sqlite',
+        };
+      }
+    } catch (err) {
+      console.warn('Native login check failed, falling back:', err);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/auth/login`, {
       method: 'POST',
@@ -311,7 +430,28 @@ export async function apiLogin(email: string, password: string, staySignedIn?: b
   };
 }
 
+export async function apiGetSavedProfiles(): Promise<UserAccount[]> {
+  if (isNativeApp()) {
+    try {
+      const nativeUsers = await nativeGetUsers();
+      if (nativeUsers && nativeUsers.length > 0) return nativeUsers;
+    } catch (e) {
+      console.warn('Failed to load native users for profile switching:', e);
+    }
+  }
+  return getLocalUsers();
+}
+
 export async function apiFetchStudentData(userId: string): Promise<StudentData> {
+  if (isNativeApp()) {
+    try {
+      const data = await nativeFetchStudentData(userId);
+      if (data) return data;
+    } catch (e) {
+      console.warn('Native SQLite fetch failed, falling back to local storage:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/data/${userId}`, {
       headers: getAuthHeaders(),
@@ -324,6 +464,14 @@ export async function apiFetchStudentData(userId: string): Promise<StudentData> 
 }
 
 export async function apiAddCourse(course: Omit<Course, 'id' | 'totalClasses' | 'attendedClasses'>): Promise<Course> {
+  if (isNativeApp()) {
+    try {
+      return await nativeAddCourse(course);
+    } catch (e) {
+      console.warn('Native addCourse failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/courses`, {
       method: 'POST',
@@ -353,6 +501,14 @@ export async function apiAddCourse(course: Omit<Course, 'id' | 'totalClasses' | 
 }
 
 export async function apiUpdateCourse(course: Course): Promise<Course> {
+  if (isNativeApp()) {
+    try {
+      return await nativeUpdateCourse(course);
+    } catch (e) {
+      console.warn('Native updateCourse failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/courses/${course.id}`, {
       method: 'PUT',
@@ -373,6 +529,15 @@ export async function apiUpdateCourse(course: Course): Promise<Course> {
 }
 
 export async function apiDeleteCourse(courseId: string, userId: string = 'local_user'): Promise<void> {
+  if (isNativeApp()) {
+    try {
+      await nativeDeleteCourse(courseId);
+      return;
+    } catch (e) {
+      console.warn('Native deleteCourse failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/courses/${courseId}`, {
       method: 'DELETE',
@@ -393,6 +558,14 @@ export async function apiDeleteCourse(courseId: string, userId: string = 'local_
 }
 
 export async function apiAddSlot(slot: Omit<TimeSlot, 'id'>): Promise<TimeSlot> {
+  if (isNativeApp()) {
+    try {
+      return await nativeAddTimeSlot(slot);
+    } catch (e) {
+      console.warn('Native addSlot failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/slots`, {
       method: 'POST',
@@ -418,6 +591,14 @@ export async function apiAddSlot(slot: Omit<TimeSlot, 'id'>): Promise<TimeSlot> 
 }
 
 export async function apiUpdateSlot(slot: TimeSlot): Promise<TimeSlot> {
+  if (isNativeApp()) {
+    try {
+      return await nativeUpdateTimeSlot(slot);
+    } catch (e) {
+      console.warn('Native updateSlot failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/slots/${slot.id}`, {
       method: 'PUT',
@@ -438,6 +619,15 @@ export async function apiUpdateSlot(slot: TimeSlot): Promise<TimeSlot> {
 }
 
 export async function apiDeleteSlot(slotId: string, userId: string = 'local_user'): Promise<void> {
+  if (isNativeApp()) {
+    try {
+      await nativeDeleteTimeSlot(slotId);
+      return;
+    } catch (e) {
+      console.warn('Native deleteSlot failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/slots/${slotId}`, {
       method: 'DELETE',
@@ -455,6 +645,14 @@ export async function apiDeleteSlot(slotId: string, userId: string = 'local_user
 }
 
 export async function apiAddTask(task: Omit<Task, 'id' | 'createdAt'>): Promise<Task> {
+  if (isNativeApp()) {
+    try {
+      return await nativeAddTask(task);
+    } catch (e) {
+      console.warn('Native addTask failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/tasks`, {
       method: 'POST',
@@ -481,6 +679,14 @@ export async function apiAddTask(task: Omit<Task, 'id' | 'createdAt'>): Promise<
 }
 
 export async function apiUpdateTask(task: Task): Promise<Task> {
+  if (isNativeApp()) {
+    try {
+      return await nativeUpdateTask(task);
+    } catch (e) {
+      console.warn('Native updateTask failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/tasks/${task.id}`, {
       method: 'PUT',
@@ -501,6 +707,15 @@ export async function apiUpdateTask(task: Task): Promise<Task> {
 }
 
 export async function apiDeleteTask(taskId: string, userId: string = 'local_user'): Promise<void> {
+  if (isNativeApp()) {
+    try {
+      await nativeDeleteTask(taskId);
+      return;
+    } catch (e) {
+      console.warn('Native deleteTask failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/tasks/${taskId}`, {
       method: 'DELETE',
@@ -522,6 +737,15 @@ export async function apiDeleteTask(taskId: string, userId: string = 'local_user
 // ----------------------------------------------------------------------------
 
 export async function apiGetExams(userId: string): Promise<Exam[]> {
+  if (isNativeApp()) {
+    try {
+      const data = await nativeFetchStudentData(userId);
+      return data.exams || [];
+    } catch (e) {
+      console.warn('Native getExams failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/exams/${userId}`, {
       headers: getAuthHeaders(),
@@ -536,6 +760,14 @@ export async function apiGetExams(userId: string): Promise<Exam[]> {
 }
 
 export async function apiAddExam(exam: Omit<Exam, 'id' | 'createdAt'>): Promise<Exam> {
+  if (isNativeApp()) {
+    try {
+      return await nativeAddExam(exam);
+    } catch (e) {
+      console.warn('Native addExam failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/exams`, {
       method: 'POST',
@@ -562,6 +794,14 @@ export async function apiAddExam(exam: Omit<Exam, 'id' | 'createdAt'>): Promise<
 }
 
 export async function apiUpdateExam(exam: Exam): Promise<Exam> {
+  if (isNativeApp()) {
+    try {
+      return await nativeUpdateExam(exam);
+    } catch (e) {
+      console.warn('Native updateExam failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/exams/${exam.id}`, {
       method: 'PUT',
@@ -583,6 +823,15 @@ export async function apiUpdateExam(exam: Exam): Promise<Exam> {
 }
 
 export async function apiDeleteExam(examId: string, userId: string = 'local_user'): Promise<void> {
+  if (isNativeApp()) {
+    try {
+      await nativeDeleteExam(examId);
+      return;
+    } catch (e) {
+      console.warn('Native deleteExam failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/exams/${examId}`, {
       method: 'DELETE',
@@ -605,6 +854,15 @@ export async function apiDeleteExam(examId: string, userId: string = 'local_user
 // ----------------------------------------------------------------------------
 
 export async function apiGetHolidays(userId: string): Promise<AcademicHoliday[]> {
+  if (isNativeApp()) {
+    try {
+      const data = await nativeFetchStudentData(userId);
+      return data.holidays || [];
+    } catch (e) {
+      console.warn('Native getHolidays failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/holidays/${userId}`, {
       headers: getAuthHeaders(),
@@ -619,6 +877,14 @@ export async function apiGetHolidays(userId: string): Promise<AcademicHoliday[]>
 }
 
 export async function apiAddHoliday(holiday: Omit<AcademicHoliday, 'id' | 'createdAt'>): Promise<AcademicHoliday> {
+  if (isNativeApp()) {
+    try {
+      return await nativeAddHoliday(holiday);
+    } catch (e) {
+      console.warn('Native addHoliday failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/holidays`, {
       method: 'POST',
@@ -644,6 +910,15 @@ export async function apiAddHoliday(holiday: Omit<AcademicHoliday, 'id' | 'creat
 }
 
 export async function apiDeleteHoliday(holidayId: string, userId: string = 'local_user'): Promise<void> {
+  if (isNativeApp()) {
+    try {
+      await nativeDeleteHoliday(holidayId);
+      return;
+    } catch (e) {
+      console.warn('Native deleteHoliday failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/holidays/${holidayId}`, {
       method: 'DELETE',
@@ -662,6 +937,14 @@ export async function apiDeleteHoliday(holidayId: string, userId: string = 'loca
 }
 
 export async function apiAddScheduleOverride(override: Omit<ScheduleOverride, 'id' | 'createdAt'>): Promise<ScheduleOverride> {
+  if (isNativeApp()) {
+    try {
+      return await nativeAddScheduleOverride(override);
+    } catch (e) {
+      console.warn('Native addScheduleOverride failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/schedule-overrides`, {
       method: 'POST',
@@ -692,6 +975,15 @@ export async function apiAddScheduleOverride(override: Omit<ScheduleOverride, 'i
 }
 
 export async function apiDeleteScheduleOverride(overrideId: string, userId: string = 'local_user'): Promise<void> {
+  if (isNativeApp()) {
+    try {
+      await nativeDeleteScheduleOverride(overrideId);
+      return;
+    } catch (e) {
+      console.warn('Native deleteScheduleOverride failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/schedule-overrides/${overrideId}`, {
       method: 'DELETE',
@@ -720,6 +1012,14 @@ export async function apiLogAttendance(
   durationMultiplier?: number
 ): Promise<{ record: AttendanceRecord; updatedCourse: Course }> {
   const mult = Math.max(1, Number(durationMultiplier) || 1);
+  if (isNativeApp()) {
+    try {
+      return await nativeLogAttendance(userId, courseId, status, date, note, semesterNumber, documentRef, mult);
+    } catch (e) {
+      console.warn('Native logAttendance failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/attendance`, {
       method: 'POST',
@@ -774,6 +1074,15 @@ export async function apiDeleteAttendanceRecord(
   userId: string,
   recordId: string
 ): Promise<{ deletedRecordId: string; updatedCourse?: Course }> {
+  if (isNativeApp()) {
+    try {
+      await nativeDeleteAttendanceRecord(recordId);
+      const data = await nativeFetchStudentData(userId);
+      return { deletedRecordId: recordId, updatedCourse: data.courses[0] };
+    } catch (e) {
+      console.warn('Native deleteAttendanceRecord failed, falling back:', e);
+    }
+  }
   try {
     const res = await fetch(`${API_BASE}/attendance/${recordId}`, {
       method: 'DELETE',
@@ -865,6 +1174,17 @@ export async function apiUndoAttendance(userId: string, courseId: string): Promi
 }
 
 export async function apiUpdateProfile(user: UserAccount): Promise<UserAccount> {
+  if (isNativeApp()) {
+    try {
+      const updated = await nativeUpdateProfile(user.id, user);
+      if (updated) return updated;
+      await nativeSaveUser(user);
+      return user;
+    } catch (e) {
+      console.warn('Native updateProfile failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/users/profile`, {
       method: 'PUT',
@@ -881,6 +1201,15 @@ export async function apiUpdateProfile(user: UserAccount): Promise<UserAccount> 
 }
 
 export async function apiWipeData(userId: string): Promise<void> {
+  if (isNativeApp()) {
+    try {
+      await nativeWipeData(userId);
+      return;
+    } catch (e) {
+      console.warn('Native wipeData failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/data/wipe`, {
       method: 'POST',
@@ -923,6 +1252,16 @@ export async function apiRestoreStudentData(userId: string, data: StudentData): 
 }
 
 export async function apiDeleteAccount(userId: string): Promise<void> {
+  if (isNativeApp()) {
+    try {
+      await nativeDeleteUser(userId);
+      setAuthToken(null);
+      return;
+    } catch (e) {
+      console.warn('Native deleteUser failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/users/${userId}`, {
       method: 'DELETE',
@@ -974,6 +1313,15 @@ export async function apiBackfillSemesters(
   userId: string,
   semesters: AcademicSemester[]
 ): Promise<{ success: boolean; semesters: AcademicSemester[] }> {
+  if (isNativeApp()) {
+    try {
+      const res = await nativeBackfillSemesters(userId, semesters);
+      return { success: true, semesters: res };
+    } catch (e) {
+      console.warn('Native backfillSemesters failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/semesters/backfill`, {
       method: 'POST',
@@ -1014,6 +1362,22 @@ export async function apiPromoteSemester(
   nextSemesterNumber: number,
   currentSemSummary: { finalAttendancePct?: number; creditsEarned: number; sgpa?: number; notes?: string }
 ): Promise<{ success: boolean; user?: UserAccount; data?: StudentData }> {
+  if (isNativeApp()) {
+    try {
+      await nativePromoteSemester(userId, nextSemesterNumber, {
+        archiveCurrent: true,
+        finalAttendancePct: currentSemSummary.finalAttendancePct,
+        creditsEarned: currentSemSummary.creditsEarned,
+        sgpa: currentSemSummary.sgpa,
+      });
+      const data = await nativeFetchStudentData(userId);
+      const users = await nativeGetUsers();
+      const updatedUser = users.find((u) => u.id === userId);
+      return { success: true, user: updatedUser || undefined, data };
+    } catch (e) {
+      console.warn('Native promoteSemester failed, falling back:', e);
+    }
+  }
   try {
     const res = await fetch(`${API_BASE}/semesters/promote`, {
       method: 'POST',

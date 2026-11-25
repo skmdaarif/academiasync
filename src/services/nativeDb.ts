@@ -1,0 +1,1223 @@
+import { isNativeApp } from './platform';
+import { 
+  UserAccount, 
+  StudentData, 
+  Course, 
+  TimeSlot, 
+  Task, 
+  AttendanceRecord, 
+  AcademicSemester, 
+  Exam, 
+  AcademicHoliday, 
+  ScheduleOverride,
+  AttendanceStatus,
+  MidSemCatchupData
+} from '../types';
+
+let dbInstance: any = null;
+let initPromise: Promise<any> | null = null;
+
+/**
+ * Returns the native SQLite database instance via @tauri-apps/plugin-sql.
+ * Creates and migrates tables on initial load if not already present.
+ */
+export async function getNativeDb() {
+  if (!isNativeApp()) return null;
+  if (dbInstance) return dbInstance;
+  if (initPromise) return initPromise;
+
+  initPromise = (async () => {
+    try {
+      const { default: Database } = await import('@tauri-apps/plugin-sql');
+      const db = await Database.load('sqlite:academiasync.db');
+
+      // Enable foreign keys
+      await db.execute('PRAGMA foreign_keys = ON;');
+
+      // 1. Users Table
+      await db.execute(`
+        CREATE TABLE IF NOT EXISTS users (
+          id TEXT PRIMARY KEY,
+          full_name TEXT NOT NULL,
+          email TEXT UNIQUE NOT NULL,
+          password_hash TEXT,
+          pin TEXT,
+          country TEXT,
+          college_name TEXT,
+          branch TEXT,
+          degree_type TEXT,
+          semester TEXT,
+          total_semesters INTEGER DEFAULT 8,
+          active_semester_number INTEGER DEFAULT 1,
+          admission_type TEXT DEFAULT 'fresh',
+          semester_start_date TEXT,
+          classes_end_date TEXT,
+          student_batch TEXT,
+          excused_policy TEXT DEFAULT 'exemption',
+          initial_attendance_pct REAL,
+          college_min_attendance REAL DEFAULT 75.0,
+          personal_attendance_goal REAL DEFAULT 90.0,
+          target_attendance_percentage REAL DEFAULT 75.0,
+          theme_preference TEXT DEFAULT 'dark-slate',
+          avatar_color TEXT,
+          created_at TEXT DEFAULT (datetime('now'))
+        );
+      `);
+
+      // 2. Courses Table
+      await db.execute(`
+        CREATE TABLE IF NOT EXISTS courses (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          code TEXT NOT NULL,
+          name TEXT NOT NULL,
+          professor TEXT,
+          default_room TEXT,
+          color_hex TEXT DEFAULT '#3b82f6',
+          credits INTEGER DEFAULT 3,
+          attendance_goal REAL,
+          total_classes_held INTEGER DEFAULT 0,
+          attended_classes INTEGER DEFAULT 0,
+          baseline_classes_held INTEGER DEFAULT 0,
+          baseline_attended_classes INTEGER DEFAULT 0,
+          syllabus_url TEXT,
+          drive_folder_link TEXT,
+          professor_email TEXT,
+          cabin_room TEXT,
+          semester_number INTEGER DEFAULT 1,
+          created_at TEXT DEFAULT (datetime('now'))
+        );
+      `);
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_courses_user ON courses(user_id);');
+
+      // 3. Time Slots Table
+      await db.execute(`
+        CREATE TABLE IF NOT EXISTS time_slots (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+          day_of_week TEXT NOT NULL,
+          start_time TEXT NOT NULL,
+          end_time TEXT NOT NULL,
+          room TEXT,
+          slot_type TEXT DEFAULT 'Lecture',
+          notes TEXT,
+          meeting_link TEXT,
+          recurrence TEXT DEFAULT 'all',
+          is_one_off INTEGER DEFAULT 0,
+          specific_date TEXT,
+          batch TEXT,
+          duration_multiplier INTEGER DEFAULT 1,
+          semester_number INTEGER DEFAULT 1,
+          created_at TEXT DEFAULT (datetime('now'))
+        );
+      `);
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_slots_user ON time_slots(user_id);');
+
+      // 4. Tasks Table
+      await db.execute(`
+        CREATE TABLE IF NOT EXISTS tasks (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          course_id TEXT REFERENCES courses(id) ON DELETE SET NULL,
+          title TEXT NOT NULL,
+          description TEXT,
+          due_date TEXT NOT NULL,
+          due_time TEXT DEFAULT '23:59',
+          priority TEXT DEFAULT 'medium',
+          status TEXT DEFAULT 'todo',
+          category TEXT DEFAULT 'assignment',
+          submission_url TEXT,
+          semester_number INTEGER DEFAULT 1,
+          created_at TEXT DEFAULT (datetime('now'))
+        );
+      `);
+
+      // 5. Subtasks Table
+      await db.execute(`
+        CREATE TABLE IF NOT EXISTS subtasks (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          title TEXT NOT NULL,
+          is_completed INTEGER DEFAULT 0,
+          sort_order INTEGER DEFAULT 0
+        );
+      `);
+
+      // 6. Attendance Records Table
+      await db.execute(`
+        CREATE TABLE IF NOT EXISTS attendance_records (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+          time_slot_id TEXT REFERENCES time_slots(id) ON DELETE SET NULL,
+          log_date TEXT NOT NULL,
+          status TEXT NOT NULL,
+          note TEXT,
+          document_ref TEXT,
+          periods_count INTEGER DEFAULT 1,
+          semester_number INTEGER DEFAULT 1,
+          created_at TEXT DEFAULT (datetime('now'))
+        );
+      `);
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_attendance_user ON attendance_records(user_id);');
+
+      // 7. Academic Semesters Table
+      await db.execute(`
+        CREATE TABLE IF NOT EXISTS academic_semesters (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          semester_number INTEGER NOT NULL,
+          title TEXT NOT NULL,
+          status TEXT DEFAULT 'active',
+          start_date TEXT,
+          end_date TEXT,
+          final_attendance_pct REAL,
+          credits_earned INTEGER DEFAULT 0,
+          sgpa REAL,
+          marksheet_ref TEXT,
+          notes TEXT,
+          created_at TEXT DEFAULT (datetime('now')),
+          UNIQUE(user_id, semester_number)
+        );
+      `);
+
+      // 8. Exams Table
+      await db.execute(`
+        CREATE TABLE IF NOT EXISTS exams (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          course_id TEXT REFERENCES courses(id) ON DELETE SET NULL,
+          title TEXT NOT NULL,
+          exam_category TEXT NOT NULL,
+          exam_type TEXT NOT NULL,
+          exam_date TEXT NOT NULL,
+          start_time TEXT,
+          end_time TEXT,
+          room_or_lab TEXT,
+          seat_number TEXT,
+          session TEXT DEFAULT 'morning',
+          max_marks REAL DEFAULT 100,
+          marks_obtained REAL,
+          is_result_awaiting INTEGER DEFAULT 0,
+          syllabus_units TEXT,
+          semester_number INTEGER DEFAULT 1,
+          notes TEXT,
+          created_at TEXT DEFAULT (datetime('now'))
+        );
+      `);
+
+      // 9. Academic Holidays Table
+      await db.execute(`
+        CREATE TABLE IF NOT EXISTS academic_holidays (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          title TEXT NOT NULL,
+          start_date TEXT NOT NULL,
+          end_date TEXT NOT NULL,
+          is_off_day INTEGER DEFAULT 1,
+          notes TEXT,
+          semester_number INTEGER DEFAULT 1,
+          created_at TEXT DEFAULT (datetime('now'))
+        );
+      `);
+
+      // 10. Schedule Overrides Table
+      await db.execute(`
+        CREATE TABLE IF NOT EXISTS schedule_overrides (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          date TEXT NOT NULL,
+          override_type TEXT DEFAULT 'day_swap',
+          target_day_of_week TEXT NOT NULL,
+          reason TEXT,
+          semester_number INTEGER DEFAULT 1,
+          created_at TEXT DEFAULT (datetime('now'))
+        );
+      `);
+
+      dbInstance = db;
+      return db;
+    } catch (err) {
+      console.error('Failed to initialize native SQLite in Tauri:', err);
+      return null;
+    } finally {
+      initPromise = null;
+    }
+  })();
+
+  return initPromise;
+}
+
+/**
+ * Fetch all local users from native SQLite
+ */
+export async function nativeGetUsers(): Promise<UserAccount[]> {
+  const db = await getNativeDb();
+  if (!db) return [];
+
+  try {
+    const rows = await db.select(`
+      SELECT id, full_name as name, email, pin, country, college_name as collegeName,
+             branch, degree_type as degreeType, semester, total_semesters as totalSemesters,
+             active_semester_number as activeSemesterNumber, admission_type as admissionType,
+             semester_start_date as semesterStartDate, classes_end_date as classesEndDate,
+             student_batch as studentBatch, excused_policy as excusedPolicy,
+             initial_attendance_pct as initialAttendancePct,
+             college_min_attendance as collegeMinAttendance,
+             personal_attendance_goal as personalGoalAttendance,
+             target_attendance_percentage as targetAttendance,
+             theme_preference as theme, avatar_color as avatarColor,
+             created_at as createdAt
+      FROM users
+      ORDER BY created_at ASC
+    `);
+
+    return (rows as any[]).map((r) => ({
+      ...r,
+      collegeMinAttendance: Number(r.collegeMinAttendance || 75),
+      personalGoalAttendance: Number(r.personalGoalAttendance || 90),
+      targetAttendance: Number(r.collegeMinAttendance || 75),
+      requirePinOnSwitch: Boolean(r.pin),
+      storageMode: 'sqlite',
+    }));
+  } catch (err) {
+    console.error('Error fetching users from native SQLite:', err);
+    return [];
+  }
+}
+
+/**
+ * Save / Upsert user into native SQLite
+ */
+export async function nativeSaveUser(user: UserAccount): Promise<void> {
+  const db = await getNativeDb();
+  if (!db) return;
+
+  const minAtt = Number(user.collegeMinAttendance || 75);
+  const persGoal = Number(user.personalGoalAttendance || Math.max(85, minAtt));
+  const activeSem = user.activeSemesterNumber || parseInt(String(user.semester).replace(/\D/g, ''), 10) || 1;
+
+  await db.execute(`
+    INSERT INTO users (
+      id, full_name, email, pin, country, college_name, branch, degree_type,
+      semester, total_semesters, active_semester_number, admission_type,
+      semester_start_date, classes_end_date, student_batch, excused_policy,
+      initial_attendance_pct, college_min_attendance, personal_attendance_goal,
+      target_attendance_percentage, theme_preference, avatar_color
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+    ON CONFLICT(id) DO UPDATE SET
+      full_name = excluded.full_name,
+      pin = COALESCE(excluded.pin, users.pin),
+      country = excluded.country,
+      college_name = excluded.college_name,
+      branch = excluded.branch,
+      degree_type = excluded.degree_type,
+      semester = excluded.semester,
+      total_semesters = excluded.total_semesters,
+      active_semester_number = excluded.active_semester_number,
+      admission_type = excluded.admission_type,
+      semester_start_date = excluded.semester_start_date,
+      classes_end_date = excluded.classes_end_date,
+      student_batch = excluded.student_batch,
+      excused_policy = excluded.excused_policy,
+      initial_attendance_pct = excluded.initial_attendance_pct,
+      college_min_attendance = excluded.college_min_attendance,
+      personal_attendance_goal = excluded.personal_attendance_goal,
+      target_attendance_percentage = excluded.target_attendance_percentage,
+      theme_preference = excluded.theme_preference,
+      avatar_color = COALESCE(excluded.avatar_color, users.avatar_color);
+  `, [
+    user.id,
+    user.name,
+    user.email.toLowerCase().trim(),
+    user.pin || null,
+    user.country || 'India',
+    user.collegeName || 'University',
+    user.branch || 'Engineering',
+    user.degreeType || 'B.Tech / B.E.',
+    user.semester || `Semester ${activeSem}`,
+    user.totalSemesters || 8,
+    activeSem,
+    user.admissionType || 'fresh',
+    user.semesterStartDate || null,
+    user.classesEndDate || null,
+    user.studentBatch || null,
+    user.excusedPolicy || 'exemption',
+    user.initialAttendancePct != null ? Number(user.initialAttendancePct) : null,
+    minAtt,
+    persGoal,
+    minAtt,
+    user.theme || 'dark-slate',
+    user.avatarColor || null,
+  ]);
+}
+
+/**
+ * Fetch full student dataset for a specific user from native SQLite
+ */
+export async function nativeFetchStudentData(userId: string): Promise<StudentData> {
+  const db = await getNativeDb();
+  if (!db) throw new Error('Native SQLite unavailable');
+
+  // 1. Courses
+  const coursesRaw = await db.select(`
+    SELECT id, code, name, professor, default_room as defaultRoom, color_hex as color,
+           credits, attendance_goal as attendanceGoal, total_classes_held as totalClasses,
+           attended_classes as attendedClasses,
+           COALESCE(baseline_classes_held, 0) as baselineClassesHeld,
+           COALESCE(baseline_attended_classes, 0) as baselineAttendedClasses,
+           syllabus_url as syllabusUrl, drive_folder_link as driveFolderLink,
+           professor_email as professorEmail, cabin_room as cabinRoom,
+           COALESCE(semester_number, 1) as semesterNumber
+    FROM courses
+    WHERE user_id = $1
+    ORDER BY created_at ASC
+  `, [userId]);
+
+  // 2. Time Slots
+  const slotsRaw = await db.select(`
+    SELECT id, course_id as courseId, day_of_week as day,
+           start_time as startTime, end_time as endTime, room,
+           slot_type as type, notes, meeting_link as meetingLink,
+           COALESCE(recurrence, 'all') as recurrence,
+           is_one_off as isOneOff, specific_date as specificDate,
+           batch, COALESCE(duration_multiplier, 1) as durationMultiplier,
+           COALESCE(semester_number, 1) as semesterNumber
+    FROM time_slots
+    WHERE user_id = $1
+    ORDER BY start_time ASC
+  `, [userId]);
+
+  // 3. Tasks & Subtasks
+  const tasksRaw = await db.select(`
+    SELECT id, course_id as courseId, title, description,
+           due_date as dueDate, due_time as dueTime, priority, status,
+           category, submission_url as submissionUrl, created_at as createdAt,
+           COALESCE(semester_number, 1) as semesterNumber
+    FROM tasks
+    WHERE user_id = $1
+    ORDER BY due_date ASC
+  `, [userId]);
+
+  const subtasksRaw = await db.select(`
+    SELECT st.id, st.task_id as taskId, st.title, st.is_completed as isCompleted
+    FROM subtasks st
+    JOIN tasks t ON st.task_id = t.id
+    WHERE t.user_id = $1
+    ORDER BY st.sort_order ASC
+  `, [userId]);
+
+  const subtasksMap = new Map<string, any[]>();
+  (subtasksRaw as any[]).forEach((st) => {
+    if (!subtasksMap.has(st.taskId)) subtasksMap.set(st.taskId, []);
+    subtasksMap.get(st.taskId)!.push({ id: st.id, title: st.title, completed: Boolean(st.isCompleted) });
+  });
+
+  const tasks = (tasksRaw as any[]).map((t) => ({
+    ...t,
+    subtasks: subtasksMap.get(t.id) || [],
+  }));
+
+  // 4. Attendance Records
+  const attendanceRecords = await db.select(`
+    SELECT id, course_id as courseId, log_date as date, status, note, document_ref as documentRef,
+           time_slot_id as slotId,
+           COALESCE(periods_count, 1) as periodsCount,
+           COALESCE(semester_number, 1) as semesterNumber
+    FROM attendance_records
+    WHERE user_id = $1
+    ORDER BY created_at DESC
+  `, [userId]);
+
+  // 5. Semesters
+  const semestersRaw = await db.select(`
+    SELECT id, user_id as userId, semester_number as semesterNumber,
+           title, status, start_date as startDate, end_date as endDate,
+           final_attendance_pct as finalAttendancePct, credits_earned as creditsEarned,
+           sgpa, marksheet_ref as marksheetRef, notes, created_at as createdAt
+    FROM academic_semesters
+    WHERE user_id = $1
+    ORDER BY semester_number ASC
+  `, [userId]);
+
+  // 6. Exams
+  const examsRaw = await db.select(`
+    SELECT id, user_id as userId, course_id as courseId, title,
+           exam_category as examCategory, exam_type as examType,
+           exam_date as examDate, start_time as startTime, end_time as endTime,
+           room_or_lab as roomOrLab, seat_number as seatNumber,
+           COALESCE(session, 'morning') as session,
+           max_marks as maxMarks, marks_obtained as marksObtained,
+           is_result_awaiting as isResultAwaiting, syllabus_units as syllabusUnitsRaw,
+           COALESCE(semester_number, 1) as semesterNumber, notes, created_at as createdAt
+    FROM exams
+    WHERE user_id = $1
+    ORDER BY exam_date ASC
+  `, [userId]);
+
+  const exams = (examsRaw as any[]).map((ex) => {
+    let units: any[] = [];
+    try {
+      if (ex.syllabusUnitsRaw) units = JSON.parse(ex.syllabusUnitsRaw);
+    } catch {
+      units = [];
+    }
+    return {
+      ...ex,
+      isResultAwaiting: Boolean(ex.isResultAwaiting),
+      syllabusUnits: units,
+    };
+  });
+
+  // 7. Holidays
+  const holidays = await db.select(`
+    SELECT id, user_id as userId, title, start_date as startDate, end_date as endDate,
+           is_off_day as isOffDay, notes, COALESCE(semester_number, 1) as semesterNumber,
+           created_at as createdAt
+    FROM academic_holidays
+    WHERE user_id = $1
+    ORDER BY start_date ASC
+  `, [userId]);
+
+  // 8. Schedule Overrides
+  const overrides = await db.select(`
+    SELECT id, user_id as userId, date,
+           target_day_of_week as runDaySchedule, reason,
+           created_at as createdAt
+    FROM schedule_overrides
+    WHERE user_id = $1
+    ORDER BY date ASC
+  `, [userId]);
+
+  // Fetch active semester number from user profile
+  const userRows = await db.select('SELECT active_semester_number, theme_preference FROM users WHERE id = $1', [userId]);
+  const activeSem = (userRows as any[])[0]?.active_semester_number || 1;
+  const userTheme = (userRows as any[])[0]?.theme_preference || 'dark-slate';
+
+  return {
+    courses: (coursesRaw as any[]).map((c) => ({
+      ...c,
+      attendanceGoal: c.attendanceGoal != null ? Number(c.attendanceGoal) : undefined,
+    })),
+    timeSlots: (slotsRaw as any[]).map((s) => ({
+      ...s,
+      isOneOff: Boolean(s.isOneOff),
+    })),
+    tasks,
+    attendanceRecords: attendanceRecords as AttendanceRecord[],
+    semesters: semestersRaw as AcademicSemester[],
+    exams,
+    holidays: (holidays as any[]).map((h) => ({
+      ...h,
+      isOffDay: Boolean(h.isOffDay),
+    })),
+    scheduleOverrides: overrides as ScheduleOverride[],
+    activeSemesterNumber: activeSem,
+    theme: userTheme,
+    activeView: 'dashboard',
+  };
+}
+
+/**
+ * Delete a user profile and all isolated data cascade
+ */
+export async function nativeDeleteUser(userId: string): Promise<void> {
+  const db = await getNativeDb();
+  if (!db) return;
+  await db.execute('DELETE FROM users WHERE id = $1', [userId]);
+}
+
+/**
+ * Course Operations
+ */
+export async function nativeAddCourse(course: Omit<Course, 'id' | 'totalClasses' | 'attendedClasses'>): Promise<Course> {
+  const db = await getNativeDb();
+  const id = `c_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  const userId = course.userId!;
+  const semNum = course.semesterNumber || 1;
+  const newCourse: Course = {
+    ...course,
+    id,
+    semesterNumber: semNum,
+    totalClasses: 0,
+    attendedClasses: 0,
+    baselineClassesHeld: course.baselineClassesHeld || 0,
+    baselineAttendedClasses: course.baselineAttendedClasses || 0,
+  };
+  if (db) {
+    await db.execute(`
+      INSERT INTO courses (
+        id, user_id, code, name, professor, default_room, color_hex, credits,
+        attendance_goal, total_classes_held, attended_classes, baseline_classes_held,
+        baseline_attended_classes, syllabus_url, drive_folder_link, professor_email,
+        cabin_room, semester_number
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+    `, [
+      id, userId, course.code, course.name, course.professor || null,
+      course.defaultRoom || null, course.color || '#3b82f6', course.credits || 3,
+      course.attendanceGoal != null ? course.attendanceGoal : null,
+      0, 0, course.baselineClassesHeld || 0, course.baselineAttendedClasses || 0,
+      course.syllabusUrl || null, course.driveFolderLink || null,
+      course.professorEmail || null, course.cabinRoom || null, semNum
+    ]);
+  }
+  return newCourse;
+}
+
+export async function nativeUpdateCourse(course: Course): Promise<Course> {
+  const db = await getNativeDb();
+  if (db) {
+    await db.execute(`
+      UPDATE courses SET
+        code = $1, name = $2, professor = $3, default_room = $4, color_hex = $5,
+        credits = $6, attendance_goal = $7, total_classes_held = $8, attended_classes = $9,
+        baseline_classes_held = $10, baseline_attended_classes = $11, syllabus_url = $12,
+        drive_folder_link = $13, professor_email = $14, cabin_room = $15, semester_number = $16
+      WHERE id = $17
+    `, [
+      course.code, course.name, course.professor || null, course.defaultRoom || null,
+      course.color || '#3b82f6', course.credits || 3,
+      course.attendanceGoal != null ? course.attendanceGoal : null,
+      course.totalClasses || 0, course.attendedClasses || 0,
+      course.baselineClassesHeld || 0, course.baselineAttendedClasses || 0,
+      course.syllabusUrl || null, course.driveFolderLink || null,
+      course.professorEmail || null, course.cabinRoom || null,
+      course.semesterNumber || 1, course.id
+    ]);
+  }
+  return course;
+}
+
+export async function nativeDeleteCourse(courseId: string): Promise<void> {
+  const db = await getNativeDb();
+  if (db) {
+    await db.execute('DELETE FROM courses WHERE id = $1', [courseId]);
+  }
+}
+
+/**
+ * Time Slot Operations
+ */
+export async function nativeAddTimeSlot(slot: Omit<TimeSlot, 'id'>): Promise<TimeSlot> {
+  const db = await getNativeDb();
+  const id = `s_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  const newSlot: TimeSlot = {
+    ...slot,
+    id,
+    semesterNumber: slot.semesterNumber || 1,
+  };
+  if (db) {
+    await db.execute(`
+      INSERT INTO time_slots (
+        id, user_id, course_id, day_of_week, start_time, end_time, room,
+        slot_type, notes, meeting_link, recurrence, is_one_off, specific_date,
+        batch, duration_multiplier, semester_number
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+    `, [
+      id, slot.userId, slot.courseId, slot.day, slot.startTime, slot.endTime,
+      slot.room || null, slot.type || 'Lecture', slot.notes || null, slot.meetingLink || null,
+      slot.recurrence || 'all', slot.isOneOff ? 1 : 0, slot.specificDate || null,
+      slot.batch || null, slot.durationMultiplier || 1, slot.semesterNumber || 1
+    ]);
+  }
+  return newSlot;
+}
+
+export async function nativeUpdateTimeSlot(slot: TimeSlot): Promise<TimeSlot> {
+  const db = await getNativeDb();
+  if (db) {
+    await db.execute(`
+      UPDATE time_slots SET
+        course_id = $1, day_of_week = $2, start_time = $3, end_time = $4, room = $5,
+        slot_type = $6, notes = $7, meeting_link = $8, recurrence = $9, is_one_off = $10,
+        specific_date = $11, batch = $12, duration_multiplier = $13, semester_number = $14
+      WHERE id = $15
+    `, [
+      slot.courseId, slot.day, slot.startTime, slot.endTime, slot.room || null,
+      slot.type || 'Lecture', slot.notes || null, slot.meetingLink || null,
+      slot.recurrence || 'all', slot.isOneOff ? 1 : 0, slot.specificDate || null,
+      slot.batch || null, slot.durationMultiplier || 1, slot.semesterNumber || 1,
+      slot.id
+    ]);
+  }
+  return slot;
+}
+
+export async function nativeDeleteTimeSlot(slotId: string): Promise<void> {
+  const db = await getNativeDb();
+  if (db) {
+    await db.execute('DELETE FROM time_slots WHERE id = $1', [slotId]);
+  }
+}
+
+/**
+ * Task Operations
+ */
+export async function nativeAddTask(task: Omit<Task, 'id' | 'createdAt'>): Promise<Task> {
+  const db = await getNativeDb();
+  const id = `t_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  const now = new Date().toISOString();
+  const newTask: Task = {
+    ...task,
+    id,
+    createdAt: now,
+    semesterNumber: task.semesterNumber || 1,
+  };
+  if (db) {
+    await db.execute(`
+      INSERT INTO tasks (
+        id, user_id, course_id, title, description, due_date, due_time,
+        priority, status, category, submission_url, semester_number, created_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+    `, [
+      id, task.userId, task.courseId || null, task.title, task.description || null,
+      task.dueDate, task.dueTime || '23:59', task.priority || 'medium',
+      task.status || 'todo', task.category || 'assignment',
+      task.submissionUrl || null, task.semesterNumber || 1, now
+    ]);
+
+    if (task.subtasks && task.subtasks.length > 0) {
+      for (let i = 0; i < task.subtasks.length; i++) {
+        const st = task.subtasks[i];
+        await db.execute(`
+          INSERT INTO subtasks (id, task_id, title, is_completed, sort_order)
+          VALUES ($1, $2, $3, $4, $5)
+        `, [st.id || `st_${Date.now()}_${i}`, id, st.title, st.completed ? 1 : 0, i]);
+      }
+    }
+  }
+  return newTask;
+}
+
+export async function nativeUpdateTask(task: Task): Promise<Task> {
+  const db = await getNativeDb();
+  if (db) {
+    await db.execute(`
+      UPDATE tasks SET
+        course_id = $1, title = $2, description = $3, due_date = $4,
+        due_time = $5, priority = $6, status = $7, category = $8,
+        submission_url = $9, semester_number = $10
+      WHERE id = $11
+    `, [
+      task.courseId || null, task.title, task.description || null,
+      task.dueDate, task.dueTime || '23:59', task.priority || 'medium',
+      task.status || 'todo', task.category || 'assignment',
+      task.submissionUrl || null, task.semesterNumber || 1, task.id
+    ]);
+
+    if (task.subtasks) {
+      await db.execute('DELETE FROM subtasks WHERE task_id = $1', [task.id]);
+      for (let i = 0; i < task.subtasks.length; i++) {
+        const st = task.subtasks[i];
+        await db.execute(`
+          INSERT INTO subtasks (id, task_id, title, is_completed, sort_order)
+          VALUES ($1, $2, $3, $4, $5)
+        `, [st.id || `st_${Date.now()}_${i}`, task.id, st.title, st.completed ? 1 : 0, i]);
+      }
+    }
+  }
+  return task;
+}
+
+export async function nativeDeleteTask(taskId: string): Promise<void> {
+  const db = await getNativeDb();
+  if (db) {
+    await db.execute('DELETE FROM tasks WHERE id = $1', [taskId]);
+  }
+}
+
+/**
+ * Attendance Operations
+ */
+export async function nativeLogAttendance(
+  userId: string,
+  courseId: string,
+  status: AttendanceStatus,
+  date?: string,
+  note?: string,
+  semesterNumber?: number,
+  documentRef?: string,
+  durationMultiplier: number = 1
+): Promise<{ record: AttendanceRecord; updatedCourse: Course }> {
+  const db = await getNativeDb();
+  const id = `att_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  const logDate = date || new Date().toISOString().split('T')[0];
+  const mult = Math.max(1, durationMultiplier);
+  const semNum = semesterNumber || 1;
+
+  const record: AttendanceRecord = {
+    id,
+    courseId,
+    date: logDate,
+    status,
+    note,
+    documentRef,
+    periodsCount: mult,
+    semesterNumber: semNum,
+  };
+
+  if (db) {
+    await db.execute(`
+      INSERT INTO attendance_records (
+        id, user_id, course_id, log_date, status, note, document_ref,
+        periods_count, semester_number
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    `, [id, userId, courseId, logDate, status, note || null, documentRef || null, mult, semNum]);
+
+    if (status === 'present' || status === 'absent') {
+      const isPresent = status === 'present';
+      await db.execute(`
+        UPDATE courses SET
+          total_classes_held = total_classes_held + $1,
+          attended_classes = attended_classes + $2
+        WHERE id = $3
+      `, [mult, isPresent ? mult : 0, courseId]);
+    }
+  }
+
+  let updatedCourse: Course = {
+    id: courseId,
+    userId,
+    code: 'CRS',
+    name: 'Course',
+    color: '#3b82f6',
+    totalClasses: mult,
+    attendedClasses: status === 'present' ? mult : 0,
+  };
+
+  if (db) {
+    const courseRows = await db.select('SELECT * FROM courses WHERE id = $1', [courseId]);
+    if ((courseRows as any[]).length > 0) {
+      const cr = (courseRows as any[])[0];
+      updatedCourse = {
+        id: cr.id,
+        userId: cr.user_id,
+        code: cr.code,
+        name: cr.name,
+        professor: cr.professor || undefined,
+        defaultRoom: cr.default_room || undefined,
+        color: cr.color_hex || '#3b82f6',
+        credits: cr.credits,
+        attendanceGoal: cr.attendance_goal != null ? Number(cr.attendance_goal) : undefined,
+        totalClasses: cr.total_classes_held || 0,
+        attendedClasses: cr.attended_classes || 0,
+        baselineClassesHeld: cr.baseline_classes_held || 0,
+        baselineAttendedClasses: cr.baseline_attended_classes || 0,
+        syllabusUrl: cr.syllabus_url || undefined,
+        driveFolderLink: cr.drive_folder_link || undefined,
+        professorEmail: cr.professor_email || undefined,
+        cabinRoom: cr.cabin_room || undefined,
+        semesterNumber: cr.semester_number || 1,
+      };
+    }
+  }
+
+  return { record, updatedCourse };
+}
+
+export async function nativeDeleteAttendanceRecord(recordId: string): Promise<void> {
+  const db = await getNativeDb();
+  if (db) {
+    const rows = await db.select('SELECT course_id, status, periods_count FROM attendance_records WHERE id = $1', [recordId]);
+    if ((rows as any[]).length > 0) {
+      const rec = (rows as any[])[0];
+      const mult = rec.periods_count || 1;
+      if (rec.status === 'present' || rec.status === 'absent') {
+        const attendedDec = rec.status === 'present' ? mult : 0;
+        await db.execute(`
+          UPDATE courses SET
+            total_classes_held = MAX(0, total_classes_held - $1),
+            attended_classes = MAX(0, attended_classes - $2)
+          WHERE id = $3
+        `, [mult, attendedDec, rec.course_id]);
+      }
+    }
+    await db.execute('DELETE FROM attendance_records WHERE id = $1', [recordId]);
+  }
+}
+
+/**
+ * Exam Operations
+ */
+export async function nativeAddExam(exam: Omit<Exam, 'id' | 'createdAt'>): Promise<Exam> {
+  const db = await getNativeDb();
+  const id = `ex_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  const now = new Date().toISOString();
+  const newExam: Exam = {
+    ...exam,
+    id,
+    createdAt: now,
+  };
+  if (db) {
+    await db.execute(`
+      INSERT INTO exams (
+        id, user_id, course_id, title, exam_category, exam_type, exam_date,
+        start_time, end_time, room_or_lab, seat_number, session, max_marks,
+        marks_obtained, is_result_awaiting, syllabus_units, semester_number,
+        notes, created_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+    `, [
+      id, exam.userId, exam.courseId || null, exam.title, exam.examCategory,
+      exam.examType, exam.examDate, exam.startTime || null, exam.endTime || null,
+      exam.roomOrLab || null, exam.seatNumber || null, exam.session || 'morning',
+      exam.maxMarks ?? 100, exam.marksObtained ?? null, exam.isResultAwaiting ? 1 : 0,
+      exam.syllabusUnits ? JSON.stringify(exam.syllabusUnits) : null,
+      exam.semesterNumber || 1, exam.notes || null, now
+    ]);
+  }
+  return newExam;
+}
+
+export async function nativeUpdateExam(exam: Exam): Promise<Exam> {
+  const db = await getNativeDb();
+  if (db) {
+    await db.execute(`
+      UPDATE exams SET
+        course_id = $1, title = $2, exam_category = $3, exam_type = $4,
+        exam_date = $5, start_time = $6, end_time = $7, room_or_lab = $8,
+        seat_number = $9, session = $10, max_marks = $11, marks_obtained = $12,
+        is_result_awaiting = $13, syllabus_units = $14, semester_number = $15,
+        notes = $16
+      WHERE id = $17
+    `, [
+      exam.courseId || null, exam.title, exam.examCategory, exam.examType,
+      exam.examDate, exam.startTime || null, exam.endTime || null,
+      exam.roomOrLab || null, exam.seatNumber || null, exam.session || 'morning',
+      exam.maxMarks ?? 100, exam.marksObtained ?? null, exam.isResultAwaiting ? 1 : 0,
+      exam.syllabusUnits ? JSON.stringify(exam.syllabusUnits) : null,
+      exam.semesterNumber || 1, exam.notes || null, exam.id
+    ]);
+  }
+  return exam;
+}
+
+export async function nativeDeleteExam(examId: string): Promise<void> {
+  const db = await getNativeDb();
+  if (db) {
+    await db.execute('DELETE FROM exams WHERE id = $1', [examId]);
+  }
+}
+
+/**
+ * Academic Holidays
+ */
+export async function nativeAddHoliday(holiday: Omit<AcademicHoliday, 'id' | 'createdAt'>): Promise<AcademicHoliday> {
+  const db = await getNativeDb();
+  const id = `hol_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  const now = new Date().toISOString();
+  const newHoliday: AcademicHoliday = {
+    ...holiday,
+    id,
+    createdAt: now,
+  };
+  if (db) {
+    await db.execute(`
+      INSERT INTO academic_holidays (
+        id, user_id, title, start_date, end_date, is_off_day, notes,
+        semester_number, created_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    `, [
+      id, holiday.userId, holiday.title, holiday.startDate, holiday.endDate,
+      holiday.isOffDay !== false ? 1 : 0, holiday.notes || null,
+      holiday.semesterNumber || 1, now
+    ]);
+  }
+  return newHoliday;
+}
+
+export async function nativeDeleteHoliday(holidayId: string): Promise<void> {
+  const db = await getNativeDb();
+  if (db) {
+    await db.execute('DELETE FROM academic_holidays WHERE id = $1', [holidayId]);
+  }
+}
+
+/**
+ * Schedule Overrides
+ */
+export async function nativeAddScheduleOverride(override: Omit<ScheduleOverride, 'id' | 'createdAt'>): Promise<ScheduleOverride> {
+  const db = await getNativeDb();
+  const id = `ovr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  const now = new Date().toISOString();
+  const newOverride: ScheduleOverride = {
+    ...override,
+    id,
+    createdAt: now,
+  };
+  if (db) {
+    await db.execute(`
+      INSERT INTO schedule_overrides (
+        id, user_id, date, target_day_of_week, reason, created_at
+      ) VALUES ($1, $2, $3, $4, $5, $6)
+    `, [
+      id, override.userId, override.date, override.runDaySchedule,
+      override.reason || null, now
+    ]);
+  }
+  return newOverride;
+}
+
+export async function nativeDeleteScheduleOverride(overrideId: string): Promise<void> {
+  const db = await getNativeDb();
+  if (db) {
+    await db.execute('DELETE FROM schedule_overrides WHERE id = $1', [overrideId]);
+  }
+}
+
+/**
+ * Profile & Settings
+ */
+export async function nativeUpdateProfile(userId: string, updates: Partial<UserAccount>): Promise<UserAccount | null> {
+  const db = await getNativeDb();
+  if (!db) return null;
+
+  const fields: string[] = [];
+  const params: any[] = [];
+  let idx = 1;
+
+  if (updates.name !== undefined) {
+    fields.push(`full_name = $${idx++}`);
+    params.push(updates.name);
+  }
+  if (updates.collegeName !== undefined) {
+    fields.push(`college_name = $${idx++}`);
+    params.push(updates.collegeName);
+  }
+  if (updates.branch !== undefined) {
+    fields.push(`branch = $${idx++}`);
+    params.push(updates.branch);
+  }
+  if (updates.semester !== undefined) {
+    fields.push(`semester = $${idx++}`);
+    params.push(updates.semester);
+  }
+  if (updates.activeSemesterNumber !== undefined) {
+    fields.push(`active_semester_number = $${idx++}`);
+    params.push(updates.activeSemesterNumber);
+  }
+  if (updates.semesterStartDate !== undefined) {
+    fields.push(`semester_start_date = $${idx++}`);
+    params.push(updates.semesterStartDate);
+  }
+  if (updates.classesEndDate !== undefined) {
+    fields.push(`classes_end_date = $${idx++}`);
+    params.push(updates.classesEndDate);
+  }
+  if (updates.collegeMinAttendance !== undefined) {
+    fields.push(`college_min_attendance = $${idx++}`);
+    params.push(updates.collegeMinAttendance);
+  }
+  if (updates.personalGoalAttendance !== undefined) {
+    fields.push(`personal_attendance_goal = $${idx++}`);
+    params.push(updates.personalGoalAttendance);
+  }
+  if (updates.theme !== undefined) {
+    fields.push(`theme_preference = $${idx++}`);
+    params.push(updates.theme);
+  }
+  if (updates.pin !== undefined) {
+    fields.push(`pin = $${idx++}`);
+    params.push(updates.pin);
+  }
+  if (updates.avatarColor !== undefined) {
+    fields.push(`avatar_color = $${idx++}`);
+    params.push(updates.avatarColor);
+  }
+  if (updates.excusedPolicy !== undefined) {
+    fields.push(`excused_policy = $${idx++}`);
+    params.push(updates.excusedPolicy);
+  }
+  if (updates.studentBatch !== undefined) {
+    fields.push(`student_batch = $${idx++}`);
+    params.push(updates.studentBatch);
+  }
+
+  if (fields.length > 0) {
+    params.push(userId);
+    await db.execute(`UPDATE users SET ${fields.join(', ')} WHERE id = $${idx}`, params);
+  }
+
+  const users = await nativeGetUsers();
+  return users.find((u) => u.id === userId) || null;
+}
+
+/**
+ * Wipe all course, slot, task, and attendance data for a user while preserving profile
+ */
+export async function nativeWipeData(userId: string): Promise<void> {
+  const db = await getNativeDb();
+  if (db) {
+    await db.execute('DELETE FROM time_slots WHERE user_id = $1', [userId]);
+    await db.execute('DELETE FROM attendance_records WHERE user_id = $1', [userId]);
+    await db.execute('DELETE FROM tasks WHERE user_id = $1', [userId]);
+    await db.execute('DELETE FROM courses WHERE user_id = $1', [userId]);
+    await db.execute('DELETE FROM exams WHERE user_id = $1', [userId]);
+    await db.execute('DELETE FROM academic_holidays WHERE user_id = $1', [userId]);
+    await db.execute('DELETE FROM schedule_overrides WHERE user_id = $1', [userId]);
+  }
+}
+
+/**
+ * Backfill semesters
+ */
+export async function nativeBackfillSemesters(userId: string, semesters: AcademicSemester[]): Promise<AcademicSemester[]> {
+  const db = await getNativeDb();
+  if (!db) return semesters;
+  for (const s of semesters) {
+    const id = s.id || `sem_${Date.now()}_${s.semesterNumber}`;
+    await db.execute(`
+      INSERT INTO academic_semesters (
+        id, user_id, semester_number, title, status, start_date, end_date,
+        final_attendance_pct, credits_earned, sgpa, marksheet_ref, notes
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+      ON CONFLICT(user_id, semester_number) DO UPDATE SET
+        title = excluded.title,
+        status = excluded.status,
+        final_attendance_pct = excluded.final_attendance_pct,
+        credits_earned = excluded.credits_earned,
+        sgpa = excluded.sgpa,
+        marksheet_ref = excluded.marksheet_ref,
+        notes = excluded.notes
+    `, [
+      id, userId, s.semesterNumber, s.title, s.status || 'archived',
+      s.startDate || null, s.endDate || null, s.finalAttendancePct ?? null,
+      s.creditsEarned ?? 0, s.sgpa ?? null, s.marksheetRef || null, s.notes || null
+    ]);
+  }
+  return semesters;
+}
+
+/**
+ * Promote to next semester
+ */
+export async function nativePromoteSemester(
+  userId: string,
+  nextSemNumber: number,
+  options: {
+    archiveCurrent?: boolean;
+    finalAttendancePct?: number;
+    creditsEarned?: number;
+    sgpa?: number;
+    newSemesterStartDate?: string;
+    newClassesEndDate?: string;
+  }
+): Promise<{ success: boolean; activeSemesterNumber: number }> {
+  const db = await getNativeDb();
+  if (!db) return { success: false, activeSemesterNumber: nextSemNumber };
+
+  const currentSemNumber = nextSemNumber - 1;
+  const semId = `sem_${Date.now()}_${currentSemNumber}`;
+
+  // Archive previous semester if requested
+  if (options.archiveCurrent) {
+    await db.execute(`
+      INSERT INTO academic_semesters (
+        id, user_id, semester_number, title, status,
+        final_attendance_pct, credits_earned, sgpa
+      ) VALUES ($1, $2, $3, $4, 'archived', $5, $6, $7)
+      ON CONFLICT(user_id, semester_number) DO UPDATE SET
+        status = 'archived',
+        final_attendance_pct = excluded.final_attendance_pct,
+        credits_earned = excluded.credits_earned,
+        sgpa = excluded.sgpa
+    `, [
+      semId, userId, currentSemNumber, `Semester ${currentSemNumber}`,
+      options.finalAttendancePct ?? null, options.creditsEarned ?? 0, options.sgpa ?? null
+    ]);
+  }
+
+  // Insert new active semester
+  const newSemId = `sem_${Date.now()}_${nextSemNumber}`;
+  await db.execute(`
+    INSERT INTO academic_semesters (
+      id, user_id, semester_number, title, status, start_date, end_date
+    ) VALUES ($1, $2, $3, $4, 'active', $5, $6)
+    ON CONFLICT(user_id, semester_number) DO UPDATE SET
+      status = 'active',
+      start_date = excluded.start_date,
+      end_date = excluded.end_date
+  `, [
+    newSemId, userId, nextSemNumber, `Semester ${nextSemNumber}`,
+    options.newSemesterStartDate || null, options.newClassesEndDate || null
+  ]);
+
+  // Update active semester number on user profile
+  await db.execute(`
+    UPDATE users SET
+      active_semester_number = $1,
+      semester = $2,
+      semester_start_date = $3,
+      classes_end_date = $4
+    WHERE id = $5
+  `, [
+    nextSemNumber,
+    `Semester ${nextSemNumber}`,
+    options.newSemesterStartDate || null,
+    options.newClassesEndDate || null,
+    userId
+  ]);
+
+  return { success: true, activeSemesterNumber: nextSemNumber };
+}
+
+/**
+ * Mid-Semester Catchup / Calibration
+ */
+export async function nativeApplyMidSemCatchup(userId: string, catchup: MidSemCatchupData): Promise<void> {
+  const db = await getNativeDb();
+  if (!db) return;
+
+  if (catchup.attendancePct != null) {
+    await db.execute('UPDATE users SET initial_attendance_pct = $1 WHERE id = $2', [catchup.attendancePct, userId]);
+  }
+
+  if (catchup.completedTasks?.length) {
+    for (const t of catchup.completedTasks) {
+      await nativeAddTask({
+        userId,
+        courseId: t.courseId,
+        title: t.title,
+        dueDate: t.dueDate || new Date().toISOString().split('T')[0],
+        dueTime: '23:59',
+        priority: 'medium',
+        status: 'completed',
+        category: 'assignment',
+      });
+    }
+  }
+
+  if (catchup.pendingTasks?.length) {
+    for (const t of catchup.pendingTasks) {
+      await nativeAddTask({
+        userId,
+        courseId: t.courseId,
+        title: t.title,
+        dueDate: t.dueDate || new Date().toISOString().split('T')[0],
+        dueTime: '23:59',
+        priority: t.priority || 'medium',
+        status: t.status || 'todo',
+        category: 'assignment',
+        submissionUrl: t.submissionUrl,
+      });
+    }
+  }
+
+  if (catchup.conductedExams?.length) {
+    for (const e of catchup.conductedExams) {
+      const isAwaiting = Boolean(e.isResultAwaiting);
+      await nativeAddExam({
+        userId,
+        courseId: e.courseId,
+        title: e.title,
+        examCategory: e.examCategory || 'mtt',
+        examType: e.examType || 'theory',
+        examDate: e.examDate || new Date().toISOString().split('T')[0],
+        maxMarks: e.maxMarks ?? 20,
+        marksObtained: !isAwaiting ? e.marksObtained : undefined,
+        isResultAwaiting: isAwaiting,
+        notes: 'Conducted prior to onboarding',
+      });
+    }
+  }
+}

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { UserAccount, StudentData, AdmissionType, AcademicSemester, MidSemCatchupData, MidSemCatchupTask, MidSemCatchupExam, TaskPriority, ExamCategory } from '../types';
-import { apiLogin, apiRegister, apiCheckHealth } from '../services/api';
+import { apiLogin, apiRegister, apiCheckHealth, apiGetSavedProfiles, apiFetchStudentData } from '../services/api';
 import { COUNTRIES_UNIVERSITIES } from '../data/universities';
 import { DEGREE_PROGRAMS, getSemestersForDegree } from '../data/degrees';
 import { getDemoStudentUser, getDemoStudentData } from '../data/demoSchedule';
@@ -27,7 +27,9 @@ import {
   Trash2,
   ClipboardList,
   FileText,
-  CheckSquare
+  CheckSquare,
+  Users,
+  ArrowLeft
 } from 'lucide-react';
 
 interface AuthScreenProps {
@@ -88,6 +90,57 @@ export function AuthScreen({ onAuthenticated, sessionExpiredNotice }: AuthScreen
   const [completedTasksList, setCompletedTasksList] = useState<MidSemCatchupTask[]>([]);
   const [pendingTasksList, setPendingTasksList] = useState<MidSemCatchupTask[]>([]);
   const [conductedExamsList, setConductedExamsList] = useState<MidSemCatchupExam[]>([]);
+
+  // Multi-Profile & Quick Switch PIN State
+  const [pin, setPin] = useState('');
+  const [savedProfiles, setSavedProfiles] = useState<UserAccount[]>([]);
+  const [selectedProfileForPin, setSelectedProfileForPin] = useState<UserAccount | null>(null);
+  const [quickPinInput, setQuickPinInput] = useState('');
+  const [pinError, setPinError] = useState('');
+
+  useEffect(() => {
+    apiGetSavedProfiles().then((profiles) => {
+      setSavedProfiles(profiles);
+    });
+  }, [isSignUp]);
+
+  const handleSelectSavedProfile = async (profile: UserAccount) => {
+    setError('');
+    setPinError('');
+    setQuickPinInput('');
+
+    if (profile.pin && profile.requirePinOnSwitch !== false) {
+      setSelectedProfileForPin(profile);
+    } else {
+      setLoading(true);
+      try {
+        const data = await apiFetchStudentData(profile.id);
+        onAuthenticated({ ...profile, staySignedIn }, data);
+      } catch (err: any) {
+        setError(err.message || 'Failed to switch to profile');
+      } finally {
+        setLoading(false);
+      }
+    }
+  };
+
+  const handleVerifyQuickPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedProfileForPin) return;
+    if (quickPinInput !== selectedProfileForPin.pin) {
+      setPinError('Incorrect PIN. Please try again.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const data = await apiFetchStudentData(selectedProfileForPin.id);
+      onAuthenticated({ ...selectedProfileForPin, staySignedIn }, data);
+    } catch (err: any) {
+      setPinError(err.message || 'Failed to load profile data');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (currentSemNum > 1) {
@@ -218,6 +271,8 @@ export function AuthScreen({ onAuthenticated, sessionExpiredNotice }: AuthScreen
           admissionType: currentSemNum > 1 ? admissionType : 'fresh',
           backfilledSemesters: finalBackfilledSemesters,
           midSemCatchup: finalMidSemCatchup,
+          pin: pin.trim() || undefined,
+          requirePinOnSwitch: Boolean(pin.trim()),
         });
 
         if (res.success && res.user && res.data) {
@@ -358,6 +413,107 @@ export function AuthScreen({ onAuthenticated, sessionExpiredNotice }: AuthScreen
           <div className="mb-4 p-3 rounded-xl bg-rose-950/40 border border-rose-500/30 text-rose-300 text-xs font-semibold flex items-center gap-2">
             <span>⚠️</span>
             <span>{error}</span>
+          </div>
+        )}
+
+        {/* Saved Profiles Quick Login / Switcher on this Device */}
+        {!isSignUp && savedProfiles.length > 0 && !selectedProfileForPin && (
+          <div className="mb-6 p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                <Users className="w-4 h-4 text-indigo-400" />
+                Saved Student Profiles
+              </span>
+              <span className="text-[10px] text-indigo-400 font-semibold px-2 py-0.5 rounded-full bg-indigo-500/10 border border-indigo-500/20">
+                1-Click Switch
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {savedProfiles.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => handleSelectSavedProfile(p)}
+                  className="flex items-center gap-2.5 p-2.5 rounded-xl bg-white/5 hover:bg-indigo-500/15 border border-white/5 hover:border-indigo-500/40 text-left transition-all group"
+                >
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center font-black text-sm text-white shadow-md group-hover:scale-105 transition-transform shrink-0">
+                    {p.name.charAt(0).toUpperCase()}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold text-white truncate group-hover:text-indigo-200">
+                      {p.name}
+                    </p>
+                    <p className="text-[10px] text-slate-400 truncate">
+                      {p.branch} • {p.semester}
+                    </p>
+                  </div>
+                  {p.pin && (
+                    <span className="text-xs text-amber-400 px-1.5 py-0.5 rounded bg-amber-500/10" title="PIN Protected">
+                      🔒
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+            <div className="text-center pt-1 border-t border-white/5">
+              <span className="text-[11px] text-slate-400">or sign in with email and password below</span>
+            </div>
+          </div>
+        )}
+
+        {/* Selected Profile PIN Prompt */}
+        {!isSignUp && selectedProfileForPin && (
+          <div className="mb-6 p-5 rounded-2xl bg-indigo-950/60 border border-indigo-500/40 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedProfileForPin(null);
+                  setQuickPinInput('');
+                  setPinError('');
+                }}
+                className="text-xs text-slate-400 hover:text-white flex items-center gap-1"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" /> Back
+              </button>
+              <span className="text-xs font-bold text-indigo-300">Quick Switch Unlock</span>
+            </div>
+
+            <div className="text-center space-y-1">
+              <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center font-black text-lg text-white mx-auto shadow-lg">
+                {selectedProfileForPin.name.charAt(0).toUpperCase()}
+              </div>
+              <h3 className="text-sm font-bold text-white">{selectedProfileForPin.name}</h3>
+              <p className="text-xs text-slate-400">Enter your 4-digit PIN to switch to this profile</p>
+            </div>
+
+            {pinError && (
+              <div className="p-2.5 rounded-xl bg-rose-950/50 border border-rose-500/40 text-rose-300 text-xs font-semibold text-center">
+                {pinError}
+              </div>
+            )}
+
+            <form onSubmit={handleVerifyQuickPin} className="space-y-3">
+              <input
+                type="password"
+                maxLength={6}
+                autoFocus
+                placeholder="••••"
+                value={quickPinInput}
+                onChange={(e) => {
+                  setPinError('');
+                  setQuickPinInput(e.target.value.replace(/\D/g, '').slice(0, 6));
+                }}
+                className="w-40 mx-auto block px-4 py-2 rounded-xl bg-black/40 border border-white/20 text-white font-mono text-xl tracking-[0.5em] text-center focus:outline-none focus:border-indigo-400"
+              />
+              <button
+                type="submit"
+                disabled={loading || quickPinInput.length < 4}
+                className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold text-xs shadow-lg transition-all"
+              >
+                {loading ? 'Unlocking...' : 'Unlock Profile'}
+              </button>
+            </form>
           </div>
         )}
 
@@ -1284,6 +1440,30 @@ export function AuthScreen({ onAuthenticated, sessionExpiredNotice }: AuthScreen
                     <span>1 Special Symbol (!@#$%^&*)</span>
                   </div>
                 </div>
+              </div>
+            )}
+
+            {/* Optional Quick Switch PIN Setup */}
+            {isSignUp && (
+              <div className="mt-3 p-3 rounded-xl bg-indigo-950/30 border border-indigo-500/20 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold text-indigo-300 flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-indigo-400" />
+                    Quick Switch PIN (Optional)
+                  </label>
+                  <span className="text-[10px] text-slate-400">4-6 digits</span>
+                </div>
+                <input
+                  type="password"
+                  maxLength={6}
+                  placeholder="Set 4-digit PIN for rapid user switching"
+                  value={pin}
+                  onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white font-mono tracking-widest text-center text-xs focus:outline-none focus:border-indigo-400 placeholder:text-slate-500 placeholder:tracking-normal"
+                />
+                <p className="text-[10px] text-slate-400">
+                  Allows you to switch between student profiles in 1 second on this computer without re-entering your password.
+                </p>
               </div>
             )}
             {/* Stay Signed In Toggle */}

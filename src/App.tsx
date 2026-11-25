@@ -39,7 +39,8 @@ import {
   apiRestoreStudentData,
   apiBackfillSemesters,
   apiPromoteSemester,
-  apiApplyMidSemCatchup
+  apiApplyMidSemCatchup,
+  apiGetSavedProfiles
 } from './services/api';
 import { THEMES } from './styles/themes';
 import { AuthScreen } from './components/AuthScreen';
@@ -57,6 +58,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { PdfImportModal } from './components/PdfImportModal';
 import { PromoteSemesterModal } from './components/PromoteSemesterModal';
 import { AcademicVaultModal } from './components/AcademicVaultModal';
+import { ProfileSwitcherModal } from './components/ProfileSwitcherModal';
 import { EmptyState } from './components/EmptyState';
 import { getTodayDayName } from './utils/timeUtils';
 import { AcademicSemester } from './types';
@@ -96,6 +98,8 @@ export function App() {
   const [showPromoteModal, setShowPromoteModal] = useState(false);
   const [showVaultModal, setShowVaultModal] = useState(false);
   const [showHolidayModal, setShowHolidayModal] = useState(false);
+  const [showProfileSwitcher, setShowProfileSwitcher] = useState(false);
+  const [savedProfiles, setSavedProfiles] = useState<UserAccount[]>([]);
   const [selectedSemesterNumber, setSelectedSemesterNumber] = useState<number | null>(null);
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' | 'warning' } | null>(null);
 
@@ -104,6 +108,45 @@ export function App() {
     setTimeout(() => {
       setToastMessage(null);
     }, 3500);
+  };
+
+  const handleOpenProfileSwitcher = async () => {
+    try {
+      const profiles = await apiGetSavedProfiles();
+      setSavedProfiles(profiles);
+      setShowProfileSwitcher(true);
+    } catch (err) {
+      console.error('Failed to load profiles:', err);
+    }
+  };
+
+  const handleSwitchUser = async (targetUser: UserAccount) => {
+    try {
+      const data = await apiFetchStudentData(targetUser.id);
+      setCurrentUser(targetUser);
+      setState(data);
+      if (targetUser.theme) {
+        setState((prev) => ({ ...prev, theme: targetUser.theme! }));
+      }
+      showToast(`Switched profile to ${targetUser.name}`, 'success');
+    } catch (err) {
+      console.error('Failed to switch user:', err);
+      showToast('Failed to load student data', 'error');
+    }
+  };
+
+  const handleAddNewProfile = () => {
+    setShowProfileSwitcher(false);
+    setCurrentUser(null);
+    setState({
+      courses: [],
+      timeSlots: [],
+      tasks: [],
+      attendanceRecords: [],
+      scheduleOverrides: [],
+      theme: 'dark-slate',
+      activeView: 'dashboard',
+    });
   };
 
   // Sync active user to session
@@ -799,6 +842,7 @@ export function App() {
         onOpenExport={() => setShowExportModal(true)}
         onOpenSettings={() => setShowSettingsModal(true)}
         onLogout={handleLogout}
+        onOpenProfileSwitcher={handleOpenProfileSwitcher}
       />
 
       {/* Main Container */}
@@ -1198,6 +1242,17 @@ export function App() {
           onClose={() => setShowAttendanceHistory(false)}
           onLogAttendance={handleMarkAttendance}
           onDeleteRecord={handleDeleteAttendanceRecord}
+        />
+      )}
+
+      {showProfileSwitcher && currentUser && (
+        <ProfileSwitcherModal
+          currentUser={currentUser}
+          allUsers={savedProfiles}
+          themeKey={state.theme}
+          onClose={() => setShowProfileSwitcher(false)}
+          onSwitchUser={handleSwitchUser}
+          onAddNewProfile={handleAddNewProfile}
         />
       )}
 

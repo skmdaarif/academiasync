@@ -15,7 +15,8 @@ import {
   ChevronDown,
   Award,
   TrendingUp,
-  History
+  History,
+  Users
 } from 'lucide-react';
 import { StudentData, ThemeKey, UserAccount } from '../types';
 import { THEMES } from '../styles/themes';
@@ -33,6 +34,7 @@ interface HeaderProps {
   onOpenExport: () => void;
   onOpenSettings: () => void;
   onLogout: () => void;
+  onOpenProfileSwitcher?: () => void;
 }
 
 export function Header({
@@ -48,6 +50,7 @@ export function Header({
   onOpenExport,
   onOpenSettings,
   onLogout,
+  onOpenProfileSwitcher,
 }: HeaderProps) {
   const [time, setTime] = useState(new Date());
   const [showThemePicker, setShowThemePicker] = useState(false);
@@ -509,6 +512,23 @@ export function Header({
               <Download className="w-4 h-4" />
             </button>
 
+            {/* Quick Profile Switcher Button */}
+            {onOpenProfileSwitcher && (
+              <button
+                onClick={onOpenProfileSwitcher}
+                className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-all hover:bg-white/10"
+                style={{
+                  backgroundColor: currentTheme.cardBg,
+                  borderColor: currentTheme.cardBorder,
+                  color: currentTheme.textSecondary,
+                }}
+                title="Switch Student Profile / Add Another User"
+              >
+                <Users className="w-3.5 h-3.5 text-indigo-400" />
+                <span className="hidden xl:inline">Switch User</span>
+              </button>
+            )}
+
             {/* Student User Profile Avatar & Dropdown */}
             <div className="relative">
               <button
@@ -540,6 +560,19 @@ export function Header({
                       {user.email}
                     </p>
                   </div>
+
+                  {onOpenProfileSwitcher && (
+                    <button
+                      onClick={() => {
+                        setShowUserMenu(false);
+                        onOpenProfileSwitcher();
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold text-indigo-300 hover:bg-indigo-500/10 hover:text-indigo-200 transition-colors mb-1"
+                    >
+                      <Users className="w-3.5 h-3.5 text-indigo-400" />
+                      Switch Student Profile...
+                    </button>
+                  )}
 
                   <button
                     onClick={() => {

@@ -45,6 +45,9 @@ export interface UserAccount {
   excusedPolicy?: 'exemption' | 'credit'; // 'exemption' (default): excludes from total classes; 'credit': counts as attended
   theme?: ThemeKey;
   staySignedIn?: boolean;
+  pin?: string; // Optional 4-6 digit quick switch PIN
+  requirePinOnSwitch?: boolean; // Whether PIN entry is required when switching to this user
+  avatarColor?: string; // Profile visual accent color
   storageMode?: 'sqlite' | 'local' | 'postgres';
   createdAt?: string;
 }
