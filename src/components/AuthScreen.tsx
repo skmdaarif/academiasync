@@ -5,6 +5,7 @@ import { COUNTRIES_UNIVERSITIES } from '../data/universities';
 import { DEGREE_PROGRAMS, getSemestersForDegree } from '../data/degrees';
 import { getDemoStudentUser, getDemoStudentData } from '../data/demoSchedule';
 import { getLocalDateString } from '../utils/timeUtils';
+import { isNativeApp } from '../services/platform';
 import { 
   GraduationCap, 
   Mail, 
@@ -43,7 +44,7 @@ export function AuthScreen({ onAuthenticated, sessionExpiredNotice }: AuthScreen
   const [staySignedIn, setStaySignedIn] = useState(true);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [showTimeoutAlert, setShowTimeoutAlert] = useState(sessionExpiredNotice || false);
+  const [showTimeoutAlert, setShowTimeoutAlert] = useState(!isNativeApp() && (sessionExpiredNotice || false));
   const [serverMode, setServerMode] = useState<'sqlite' | 'local'>('local');
 
   useEffect(() => {
@@ -1466,16 +1467,23 @@ export function AuthScreen({ onAuthenticated, sessionExpiredNotice }: AuthScreen
                 </p>
               </div>
             )}
-            {/* Stay Signed In Toggle */}
-            <label className="flex items-center gap-2 cursor-pointer pt-2 text-xs text-slate-300 hover:text-white transition-colors">
-              <input
-                type="checkbox"
-                checked={staySignedIn}
-                onChange={(e) => setStaySignedIn(e.target.checked)}
-                className="w-4 h-4 rounded bg-white/10 border-white/20 text-indigo-600 focus:ring-0"
-              />
-              <span>Remember me on this laptop (disable 10-minute timeout)</span>
-            </label>
+            {/* Stay Signed In Toggle / Desktop Session Badge */}
+            {!isNativeApp() ? (
+              <label className="flex items-center gap-2 cursor-pointer pt-2 text-xs text-slate-300 hover:text-white transition-colors">
+                <input
+                  type="checkbox"
+                  checked={staySignedIn}
+                  onChange={(e) => setStaySignedIn(e.target.checked)}
+                  className="w-4 h-4 rounded bg-white/10 border-white/20 text-indigo-600 focus:ring-0"
+                />
+                <span>Remember me on this computer (disable 10-minute timeout)</span>
+              </label>
+            ) : (
+              <div className="flex items-center gap-1.5 pt-2 text-[11px] text-emerald-400 font-medium select-none">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span>Desktop Offline App: Permanent Session (never signs out automatically)</span>
+              </div>
+            )}
           </div>
 
           {/* Submit Button */}

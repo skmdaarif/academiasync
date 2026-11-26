@@ -63,6 +63,7 @@ import { EmptyState } from './components/EmptyState';
 import { getTodayDayName } from './utils/timeUtils';
 import { AcademicSemester } from './types';
 import { History, TrendingUp } from 'lucide-react';
+import { isNativeApp } from './services/platform';
 
 const SESSION_KEY = 'academiasync_active_user_v3';
 const INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
@@ -167,9 +168,11 @@ export function App() {
     }
   }, [currentUser?.id]);
 
-  // 10-Minute Automatic Inactivity Logout (active on shared computers, disabled if staySignedIn is true)
+  // Automatic Inactivity Logout:
+  // Active ONLY in web browser mode when staySignedIn is false.
+  // In the offline desktop app (Tauri), accounts never automatically sign out.
   useEffect(() => {
-    if (!currentUser || currentUser.staySignedIn) return;
+    if (isNativeApp() || !currentUser || currentUser.staySignedIn) return;
 
     let timeoutId: ReturnType<typeof setTimeout>;
 
