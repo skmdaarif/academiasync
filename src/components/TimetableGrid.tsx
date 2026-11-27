@@ -31,7 +31,8 @@ import {
   FileText,
   Palmtree,
   ArrowRightLeft,
-  AlertTriangle
+  AlertTriangle,
+  GraduationCap
 } from 'lucide-react';
 
 interface TimetableGridProps {
@@ -83,6 +84,72 @@ export function TimetableGrid({
   const [searchQuery, setSearchQuery] = useState('');
   const [filterType, setFilterType] = useState<string>('all');
   const [editingCourse, setEditingCourse] = useState<Course | null>(null);
+  const [showExamOverlay, setShowExamOverlay] = useState(true);
+
+  // Scheduled examination & seating room overlay items
+  const scheduledExams = useMemo(() => {
+    const list: Array<{
+      id: string;
+      title: string;
+      courseCode: string;
+      courseName: string;
+      color: string;
+      category: string;
+      examType?: string;
+      date?: string;
+      time?: string;
+      room?: string;
+      seatNumber?: string;
+      weightagePct?: number;
+      maxMarks?: number;
+    }> = [];
+
+    (state.assessments || []).forEach((a) => {
+      if (a.examDate || a.roomOrLab || a.seatNumber) {
+        const c = state.courses.find((x) => x.id === a.courseId);
+        list.push({
+          id: a.id,
+          title: a.customTitle,
+          courseCode: c?.code || 'GEN',
+          courseName: c?.name || 'Course',
+          color: c?.color || '#6366f1',
+          category: a.category,
+          examType: a.componentTag,
+          date: a.examDate,
+          time: a.startTime,
+          room: a.roomOrLab,
+          seatNumber: a.seatNumber,
+          weightagePct: a.weightagePercent,
+          maxMarks: a.rawMaxMarks,
+        });
+      }
+    });
+
+    (state.exams || []).forEach((e) => {
+      const c = state.courses.find((x) => x.id === e.courseId);
+      list.push({
+        id: e.id,
+        title: e.title,
+        courseCode: c?.code || 'GEN',
+        courseName: c?.name || 'Course',
+        color: c?.color || '#ef4444',
+        category: e.examCategory || 'exam',
+        examType: e.examType,
+        date: e.examDate,
+        time: e.startTime,
+        room: e.roomOrLab,
+        seatNumber: e.seatNumber,
+        weightagePct: undefined,
+        maxMarks: e.maxMarks || 100,
+      });
+    });
+
+    return list.sort((a, b) => {
+      const da = a.date || '9999-99-99';
+      const db = b.date || '9999-99-99';
+      return da.localeCompare(db);
+    });
+  }, [state.assessments, state.exams, state.courses]);
 
   // Schedule Override State
   const [showDaySwapModal, setShowDaySwapModal] = useState(false);
@@ -462,6 +529,105 @@ export function TimetableGrid({
               )}
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Timetable Examination & Seating Room Overlay */}
+      {scheduledExams.length > 0 && (
+        <div 
+          className="rounded-3xl p-4 sm:p-5 border shadow-xl relative overflow-hidden transition-all backdrop-blur-xl mb-4"
+          style={{
+            backgroundColor: 'rgba(239, 68, 68, 0.04)',
+            borderColor: 'rgba(239, 68, 68, 0.25)',
+          }}
+        >
+          <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 rounded-xl bg-rose-500/10 text-rose-400 border border-rose-500/20">
+                <GraduationCap className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="font-extrabold text-sm sm:text-base text-white tracking-tight">
+                    Examination & Seating Room Overlay
+                  </h3>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30">
+                    {scheduledExams.length} Scheduled
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  Timetable overlay with confirmed examination hall, lab, and desk seat numbers.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowExamOverlay(!showExamOverlay)}
+              className="text-xs font-semibold px-3 py-1 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 transition-colors"
+            >
+              {showExamOverlay ? 'Collapse Overlay' : 'Expand Overlay'}
+            </button>
+          </div>
+
+          {showExamOverlay && (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 pt-2">
+              {scheduledExams.map((ex) => (
+                <div
+                  key={ex.id}
+                  className="rounded-2xl p-3.5 border bg-slate-900/60 border-white/10 hover:border-rose-500/40 transition-all flex flex-col justify-between gap-3 relative overflow-hidden"
+                >
+                  <div className="absolute top-0 left-0 bottom-0 w-1 rounded-l-2xl" style={{ backgroundColor: ex.color }} />
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1 pl-2">
+                      <span className="font-mono text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-white/10 text-slate-300">
+                        {ex.courseCode}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {ex.examType && ex.examType !== 'none' && (
+                          <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded uppercase ${
+                            ex.examType === 'practical' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-sky-500/20 text-sky-300'
+                          }`}>
+                            {ex.examType}
+                          </span>
+                        )}
+                        <span className="text-[10px] font-semibold text-rose-400 capitalize">
+                          {ex.category === 'mid' ? 'Mid-Term' : ex.category === 'end' ? 'End-Term' : ex.category}
+                        </span>
+                      </div>
+                    </div>
+
+                    <h4 className="text-xs font-bold text-white truncate pl-2" title={ex.title}>
+                      {ex.title}
+                    </h4>
+                    <p className="text-[11px] text-slate-400 truncate pl-2 mb-2">
+                      {ex.courseName}
+                    </p>
+                  </div>
+
+                  {/* Seating and Schedule details */}
+                  <div className="pt-2 border-t border-white/5 pl-2 grid grid-cols-2 gap-2 text-[11px]">
+                    <div className="flex items-center gap-1.5 text-slate-300">
+                      <CalendarDays className="w-3.5 h-3.5 text-indigo-400 flex-shrink-0" />
+                      <span className="truncate">{ex.date || 'Date TBD'}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-slate-300">
+                      <Clock className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
+                      <span className="truncate">{ex.time || 'Time TBD'}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-slate-300">
+                      <MapPin className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
+                      <span className="truncate font-semibold">{ex.room ? `Room ${ex.room}` : 'Room TBD'}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-slate-300">
+                      <User className="w-3.5 h-3.5 text-rose-400 flex-shrink-0" />
+                      <span className="truncate font-bold text-rose-300">{ex.seatNumber ? `Seat ${ex.seatNumber}` : 'Seat TBD'}</span>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

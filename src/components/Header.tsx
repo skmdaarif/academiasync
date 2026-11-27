@@ -16,7 +16,8 @@ import {
   Award,
   TrendingUp,
   History,
-  Users
+  Users,
+  GraduationCap
 } from 'lucide-react';
 import { StudentData, ThemeKey, UserAccount } from '../types';
 import { THEMES } from '../styles/themes';
@@ -333,6 +334,22 @@ export function Header({
             >
               <Flame className="w-4 h-4" />
               Exams
+            </button>
+
+            <button
+              onClick={() => onViewChange('performance')}
+              className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-sm font-medium transition-all ${
+                state.activeView === 'performance'
+                  ? 'text-white shadow-sm'
+                  : 'hover:text-white'
+              }`}
+              style={{
+                backgroundColor: state.activeView === 'performance' ? currentTheme.accent : 'transparent',
+                color: state.activeView === 'performance' ? '#ffffff' : currentTheme.textSecondary,
+              }}
+            >
+              <GraduationCap className="w-4 h-4" />
+              Academics
             </button>
           </nav>
 
@@ -653,6 +670,15 @@ export function Header({
           >
             <Flame className="w-4 h-4" />
             <span>Exams</span>
+          </button>
+          <button
+            onClick={() => onViewChange('performance')}
+            className={`p-2 rounded-lg text-xs font-medium flex flex-col items-center gap-1 ${
+              state.activeView === 'performance' ? 'text-indigo-400' : 'text-slate-400'
+            }`}
+          >
+            <GraduationCap className="w-4 h-4" />
+            <span>Academics</span>
           </button>
         </div>
 

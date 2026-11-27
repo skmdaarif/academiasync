@@ -1696,10 +1696,11 @@ export async function apiSaveAssessmentItem(item: AssessmentItem): Promise<Asses
   return item;
 }
 
-export async function apiDeleteAssessmentItem(itemId: string, userId: string): Promise<void> {
+export async function apiDeleteAssessmentItem(itemId: string, userId?: string): Promise<void> {
+  const effectiveUserId = userId || (typeof window !== 'undefined' ? localStorage.getItem('academiasync_active_user_v3') || 'default_user' : 'default_user');
   if (isNativeApp()) {
     try {
-      await nativeDeleteAssessmentItem(itemId, userId);
+      await nativeDeleteAssessmentItem(itemId, effectiveUserId);
       return;
     } catch (e) {
       console.warn('Native SQLite assessment item delete failed, falling back:', e);
@@ -1715,10 +1716,10 @@ export async function apiDeleteAssessmentItem(itemId: string, userId: string): P
     // Fallback to local storage
   }
 
-  const data = getLocalStudentData(userId);
+  const data = getLocalStudentData(effectiveUserId);
   if (data.assessments) {
     data.assessments = data.assessments.filter((a) => a.id !== itemId);
-    saveLocalStudentData(userId, data);
+    saveLocalStudentData(effectiveUserId, data);
   }
 }
 

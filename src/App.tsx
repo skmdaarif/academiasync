@@ -11,7 +11,9 @@ import {
   AcademicHoliday,
   ScheduleOverride,
   MidSemCatchupData,
-  UserAttendancePolicy
+  UserAttendancePolicy,
+  CourseAssessmentScheme,
+  AssessmentItem
 } from './types';
 import { 
   apiFetchStudentData, 
@@ -42,7 +44,10 @@ import {
   apiPromoteSemester,
   apiApplyMidSemCatchup,
   apiGetSavedProfiles,
-  apiSaveAttendancePolicy
+  apiSaveAttendancePolicy,
+  apiSaveAssessmentScheme,
+  apiSaveAssessmentItem,
+  apiDeleteAssessmentItem
 } from './services/api';
 import { THEMES } from './styles/themes';
 import { AuthScreen } from './components/AuthScreen';
@@ -53,6 +58,7 @@ import { TaskManager } from './components/TaskManager';
 import { AttendanceCalculator } from './components/AttendanceCalculator';
 import { AttendanceHistoryModal } from './components/AttendanceHistoryModal';
 import { ExamCountdownHub } from './components/ExamCountdownHub';
+import { AcademicPerformanceHub } from './components/AcademicPerformanceHub';
 import { HolidayManagerModal } from './components/HolidayManagerModal';
 import { AddModal } from './components/AddModal';
 import { ExportModal } from './components/ExportModal';
@@ -621,6 +627,58 @@ export function App() {
     }
   };
 
+  const handleSaveAssessmentScheme = async (scheme: CourseAssessmentScheme) => {
+    try {
+      const saved = await apiSaveAssessmentScheme(scheme);
+      setState((prev) => {
+        const existing = prev.assessmentSchemes || [];
+        const index = existing.findIndex((s) => s.id === saved.id || (s.courseId === saved.courseId && s.semesterNumber === saved.semesterNumber));
+        const updated = index >= 0 
+          ? existing.map((s, i) => i === index ? saved : s)
+          : [...existing, saved];
+        return { ...prev, assessmentSchemes: updated };
+      });
+      showToast('Assessment evaluation rules saved.', 'success');
+      return saved;
+    } catch (err) {
+      console.error('Failed to save assessment scheme', err);
+      showToast('Failed to save assessment scheme.', 'error');
+    }
+  };
+
+  const handleSaveAssessmentItem = async (item: AssessmentItem) => {
+    try {
+      const saved = await apiSaveAssessmentItem(item);
+      setState((prev) => {
+        const existing = prev.assessments || [];
+        const index = existing.findIndex((a) => a.id === saved.id);
+        const updated = index >= 0
+          ? existing.map((a, i) => i === index ? saved : a)
+          : [...existing, saved];
+        return { ...prev, assessments: updated };
+      });
+      showToast(`Assessment "${item.customTitle}" recorded.`, 'success');
+      return saved;
+    } catch (err) {
+      console.error('Failed to save assessment item', err);
+      showToast('Failed to save assessment item.', 'error');
+    }
+  };
+
+  const handleDeleteAssessmentItem = async (itemId: string) => {
+    try {
+      await apiDeleteAssessmentItem(itemId, currentUser?.id);
+      setState((prev) => ({
+        ...prev,
+        assessments: (prev.assessments || []).filter((a) => a.id !== itemId),
+      }));
+      showToast('Assessment deleted.', 'success');
+    } catch (err) {
+      console.error('Failed to delete assessment item', err);
+      showToast('Failed to delete assessment item.', 'error');
+    }
+  };
+
   const handleApplyMidSemCatchup = async (catchup: MidSemCatchupData) => {
     if (!currentUser) return;
     try {
@@ -1163,6 +1221,21 @@ export function App() {
               onAddExam={handleAddExam}
               onUpdateExam={handleUpdateExam}
               onDeleteExam={handleDeleteExam}
+            />
+          </div>
+        )}
+
+        {/* VIEW 6: ACADEMIC PERFORMANCE & CGPA OPTIMIZATION HUB */}
+        {state.activeView === 'performance' && currentUser && (
+          <div>
+            <AcademicPerformanceHub
+              user={currentUser}
+              state={viewState}
+              onSaveAssessmentScheme={handleSaveAssessmentScheme}
+              onSaveAssessmentItem={handleSaveAssessmentItem}
+              onDeleteAssessmentItem={handleDeleteAssessmentItem}
+              onOpenSettings={() => setShowSettingsModal(true)}
+              onOpenVault={() => setShowVaultModal(true)}
             />
           </div>
         )}
