@@ -11,7 +11,10 @@ import {
   AcademicHoliday, 
   ScheduleOverride,
   AttendanceStatus,
-  MidSemCatchupData
+  MidSemCatchupData,
+  CourseAssessmentScheme,
+  AssessmentItem,
+  UserAttendancePolicy
 } from '../types';
 
 let dbInstance: any = null;
@@ -236,6 +239,79 @@ export async function getNativeDb() {
         );
       `);
 
+      // 11. Course Assessment Schemes Table
+      await db.execute(`
+        CREATE TABLE IF NOT EXISTS course_assessment_schemes (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+          ca_evaluation_rule TEXT DEFAULT 'all_mandatory',
+          ca_best_count INTEGER DEFAULT 2,
+          ca_weightage_total REAL DEFAULT 25.0,
+          mtt_weightage_total REAL DEFAULT 20.0,
+          ett_weightage_total REAL DEFAULT 50.0,
+          attendance_weightage_total REAL DEFAULT 5.0,
+          has_separate_theory_practical_mtt INTEGER DEFAULT 0,
+          has_separate_theory_practical_ett INTEGER DEFAULT 0,
+          notes TEXT,
+          semester_number INTEGER DEFAULT 1,
+          created_at TEXT DEFAULT (datetime('now')),
+          UNIQUE(user_id, course_id)
+        );
+      `);
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_schemes_user ON course_assessment_schemes(user_id);');
+
+      // 12. Assessment Items Table (CAs, MTTs, ETTs)
+      await db.execute(`
+        CREATE TABLE IF NOT EXISTS assessment_items (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+          scheme_id TEXT REFERENCES course_assessment_schemes(id) ON DELETE CASCADE,
+          category TEXT NOT NULL,
+          custom_title TEXT NOT NULL,
+          component_tag TEXT DEFAULT 'general',
+          raw_max_marks REAL DEFAULT 30.0,
+          score REAL,
+          weightage_percent REAL DEFAULT 12.5,
+          is_compulsory INTEGER DEFAULT 0,
+          is_dropped INTEGER DEFAULT 0,
+          exam_date TEXT,
+          start_time TEXT,
+          end_time TEXT,
+          room_or_lab TEXT,
+          seat_number TEXT,
+          status TEXT DEFAULT 'upcoming',
+          semester_number INTEGER DEFAULT 1,
+          created_at TEXT DEFAULT (datetime('now'))
+        );
+      `);
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_assessments_user ON assessment_items(user_id);');
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_assessments_course ON assessment_items(course_id);');
+
+      // 13. User Attendance & Grading Policy Table
+      await db.execute(`
+        CREATE TABLE IF NOT EXISTS user_attendance_policies (
+          user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+          max_attendance_marks REAL DEFAULT 5.0,
+          full_marks_floor REAL DEFAULT 90.0,
+          debarment_floor REAL DEFAULT 75.0,
+          decrement_step_pct REAL DEFAULT 5.0,
+          internal_eligibility_threshold_pct REAL DEFAULT 40.0,
+          grading_scale TEXT DEFAULT '10-point',
+          custom_grade_boundaries TEXT,
+          target_cgpa REAL DEFAULT 8.5,
+          updated_at TEXT DEFAULT (datetime('now'))
+        );
+      `);
+
+      // Safe schema column migrations
+      try { await db.execute('ALTER TABLE courses ADD COLUMN bonus_classes INTEGER DEFAULT 0;'); } catch {}
+      try { await db.execute('ALTER TABLE courses ADD COLUMN bonus_percentage REAL DEFAULT 0;'); } catch {}
+      try { await db.execute('ALTER TABLE courses ADD COLUMN bonus_reason TEXT;'); } catch {}
+      try { await db.execute('ALTER TABLE users ADD COLUMN target_cgpa REAL DEFAULT 8.5;'); } catch {}
+      try { await db.execute("ALTER TABLE users ADD COLUMN grading_scale TEXT DEFAULT '10-point';"); } catch {}
+
       dbInstance = db;
       return db;
     } catch (err) {
@@ -369,7 +445,10 @@ export async function nativeFetchStudentData(userId: string): Promise<StudentDat
            COALESCE(baseline_attended_classes, 0) as baselineAttendedClasses,
            syllabus_url as syllabusUrl, drive_folder_link as driveFolderLink,
            professor_email as professorEmail, cabin_room as cabinRoom,
-           COALESCE(semester_number, 1) as semesterNumber
+           COALESCE(semester_number, 1) as semesterNumber,
+           COALESCE(bonus_classes, 0) as bonusClasses,
+           COALESCE(bonus_percentage, 0) as bonusPercentage,
+           bonus_reason as bonusReason
     FROM courses
     WHERE user_id = $1
     ORDER BY created_at ASC
@@ -490,6 +569,77 @@ export async function nativeFetchStudentData(userId: string): Promise<StudentDat
     ORDER BY date ASC
   `, [userId]);
 
+  // 9. Course Assessment Schemes
+  const schemesRaw = await db.select(`
+    SELECT id, user_id as userId, course_id as courseId,
+           ca_evaluation_rule as caEvaluationRule,
+           ca_best_count as caBestCount,
+           ca_weightage_total as caWeightageTotal,
+           mtt_weightage_total as mttWeightageTotal,
+           ett_weightage_total as ettWeightageTotal,
+           attendance_weightage_total as attendanceWeightageTotal,
+           has_separate_theory_practical_mtt as hasSeparateTheoryPracticalMtt,
+           has_separate_theory_practical_ett as hasSeparateTheoryPracticalEtt,
+           notes, COALESCE(semester_number, 1) as semesterNumber,
+           created_at as createdAt
+    FROM course_assessment_schemes
+    WHERE user_id = $1
+    ORDER BY created_at ASC
+  `, [userId]);
+
+  const assessmentSchemes: CourseAssessmentScheme[] = (schemesRaw as any[]).map((s) => ({
+    ...s,
+    hasSeparateTheoryPracticalMtt: Boolean(s.hasSeparateTheoryPracticalMtt),
+    hasSeparateTheoryPracticalEtt: Boolean(s.hasSeparateTheoryPracticalEtt),
+  }));
+
+  // 10. Assessment Items
+  const assessmentsRaw = await db.select(`
+    SELECT id, user_id as userId, course_id as courseId, scheme_id as schemeId,
+           category, custom_title as customTitle, component_tag as componentTag,
+           raw_max_marks as rawMaxMarks, score, weightage_percent as weightagePercent,
+           is_compulsory as isCompulsory, is_dropped as isDropped,
+           exam_date as examDate, start_time as startTime, end_time as endTime,
+           room_or_lab as roomOrLab, seat_number as seatNumber, status,
+           COALESCE(semester_number, 1) as semesterNumber, created_at as createdAt
+    FROM assessment_items
+    WHERE user_id = $1
+    ORDER BY exam_date ASC, created_at ASC
+  `, [userId]);
+
+  const assessments: AssessmentItem[] = (assessmentsRaw as any[]).map((a) => ({
+    ...a,
+    isCompulsory: Boolean(a.isCompulsory),
+    isDropped: Boolean(a.isDropped),
+  }));
+
+  // 11. User Attendance Policy
+  const policyRows = await db.select(`
+    SELECT user_id as userId, max_attendance_marks as maxAttendanceMarks,
+           full_marks_floor as fullMarksFloor, debarment_floor as debarmentFloor,
+           decrement_step_pct as decrementStepPct,
+           internal_eligibility_threshold_pct as internalEligibilityThresholdPct,
+           grading_scale as gradingScale, custom_grade_boundaries as customGradeBoundariesRaw,
+           target_cgpa as targetCgpa
+    FROM user_attendance_policies
+    WHERE user_id = $1
+  `, [userId]);
+
+  let attendancePolicy: UserAttendancePolicy | undefined = undefined;
+  if ((policyRows as any[]).length > 0) {
+    const row = (policyRows as any[])[0];
+    let customGradeBoundaries = undefined;
+    if (row.customGradeBoundariesRaw) {
+      try {
+        customGradeBoundaries = JSON.parse(row.customGradeBoundariesRaw);
+      } catch {
+        customGradeBoundaries = undefined;
+      }
+    }
+    const { customGradeBoundariesRaw, ...restPolicy } = row;
+    attendancePolicy = { ...restPolicy, customGradeBoundaries };
+  }
+
   // Fetch active semester number from user profile
   const userRows = await db.select('SELECT active_semester_number, theme_preference FROM users WHERE id = $1', [userId]);
   const activeSem = (userRows as any[])[0]?.active_semester_number || 1;
@@ -513,6 +663,9 @@ export async function nativeFetchStudentData(userId: string): Promise<StudentDat
       isOffDay: Boolean(h.isOffDay),
     })),
     scheduleOverrides: overrides as ScheduleOverride[],
+    assessmentSchemes,
+    assessments,
+    attendancePolicy,
     activeSemesterNumber: activeSem,
     theme: userTheme,
     activeView: 'dashboard',
@@ -544,6 +697,9 @@ export async function nativeAddCourse(course: Omit<Course, 'id' | 'totalClasses'
     attendedClasses: 0,
     baselineClassesHeld: course.baselineClassesHeld || 0,
     baselineAttendedClasses: course.baselineAttendedClasses || 0,
+    bonusClasses: course.bonusClasses || 0,
+    bonusPercentage: course.bonusPercentage || 0,
+    bonusReason: course.bonusReason,
   };
   if (db) {
     await db.execute(`
@@ -551,15 +707,16 @@ export async function nativeAddCourse(course: Omit<Course, 'id' | 'totalClasses'
         id, user_id, code, name, professor, default_room, color_hex, credits,
         attendance_goal, total_classes_held, attended_classes, baseline_classes_held,
         baseline_attended_classes, syllabus_url, drive_folder_link, professor_email,
-        cabin_room, semester_number
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+        cabin_room, semester_number, bonus_classes, bonus_percentage, bonus_reason
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
     `, [
       id, userId, course.code, course.name, course.professor || null,
       course.defaultRoom || null, course.color || '#3b82f6', course.credits || 3,
       course.attendanceGoal != null ? course.attendanceGoal : null,
       0, 0, course.baselineClassesHeld || 0, course.baselineAttendedClasses || 0,
       course.syllabusUrl || null, course.driveFolderLink || null,
-      course.professorEmail || null, course.cabinRoom || null, semNum
+      course.professorEmail || null, course.cabinRoom || null, semNum,
+      course.bonusClasses || 0, course.bonusPercentage || 0, course.bonusReason || null
     ]);
   }
   return newCourse;
@@ -573,8 +730,9 @@ export async function nativeUpdateCourse(course: Course): Promise<Course> {
         code = $1, name = $2, professor = $3, default_room = $4, color_hex = $5,
         credits = $6, attendance_goal = $7, total_classes_held = $8, attended_classes = $9,
         baseline_classes_held = $10, baseline_attended_classes = $11, syllabus_url = $12,
-        drive_folder_link = $13, professor_email = $14, cabin_room = $15, semester_number = $16
-      WHERE id = $17
+        drive_folder_link = $13, professor_email = $14, cabin_room = $15, semester_number = $16,
+        bonus_classes = $17, bonus_percentage = $18, bonus_reason = $19
+      WHERE id = $20
     `, [
       course.code, course.name, course.professor || null, course.defaultRoom || null,
       course.color || '#3b82f6', course.credits || 3,
@@ -583,7 +741,9 @@ export async function nativeUpdateCourse(course: Course): Promise<Course> {
       course.baselineClassesHeld || 0, course.baselineAttendedClasses || 0,
       course.syllabusUrl || null, course.driveFolderLink || null,
       course.professorEmail || null, course.cabinRoom || null,
-      course.semesterNumber || 1, course.id
+      course.semesterNumber || 1,
+      course.bonusClasses || 0, course.bonusPercentage || 0, course.bonusReason || null,
+      course.id
     ]);
   }
   return course;
@@ -1024,6 +1184,14 @@ export async function nativeUpdateProfile(userId: string, updates: Partial<UserA
     fields.push(`avatar_color = $${idx++}`);
     params.push(updates.avatarColor);
   }
+  if (updates.targetCgpa !== undefined) {
+    fields.push(`target_cgpa = $${idx++}`);
+    params.push(updates.targetCgpa);
+  }
+  if (updates.gradingScale !== undefined) {
+    fields.push(`grading_scale = $${idx++}`);
+    params.push(updates.gradingScale);
+  }
   if (updates.excusedPolicy !== undefined) {
     fields.push(`excused_policy = $${idx++}`);
     params.push(updates.excusedPolicy);
@@ -1048,6 +1216,8 @@ export async function nativeUpdateProfile(userId: string, updates: Partial<UserA
 export async function nativeWipeData(userId: string): Promise<void> {
   const db = await getNativeDb();
   if (db) {
+    await db.execute('DELETE FROM assessment_items WHERE user_id = $1', [userId]);
+    await db.execute('DELETE FROM course_assessment_schemes WHERE user_id = $1', [userId]);
     await db.execute('DELETE FROM time_slots WHERE user_id = $1', [userId]);
     await db.execute('DELETE FROM attendance_records WHERE user_id = $1', [userId]);
     await db.execute('DELETE FROM tasks WHERE user_id = $1', [userId]);
@@ -1220,4 +1390,139 @@ export async function nativeApplyMidSemCatchup(userId: string, catchup: MidSemCa
       });
     }
   }
+}
+
+/**
+ * Course Assessment Scheme Operations
+ */
+export async function nativeSaveAssessmentScheme(scheme: CourseAssessmentScheme): Promise<CourseAssessmentScheme> {
+  const db = await getNativeDb();
+  const id = scheme.id && scheme.id.length > 5 ? scheme.id : `sch_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  const semNum = scheme.semesterNumber || 1;
+
+  if (db) {
+    await db.execute(`
+      INSERT INTO course_assessment_schemes (
+        id, user_id, course_id, ca_evaluation_rule, ca_best_count,
+        ca_weightage_total, mtt_weightage_total, ett_weightage_total,
+        attendance_weightage_total, has_separate_theory_practical_mtt,
+        has_separate_theory_practical_ett, notes, semester_number
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+      ON CONFLICT(user_id, course_id) DO UPDATE SET
+        ca_evaluation_rule = excluded.ca_evaluation_rule,
+        ca_best_count = excluded.ca_best_count,
+        ca_weightage_total = excluded.ca_weightage_total,
+        mtt_weightage_total = excluded.mtt_weightage_total,
+        ett_weightage_total = excluded.ett_weightage_total,
+        attendance_weightage_total = excluded.attendance_weightage_total,
+        has_separate_theory_practical_mtt = excluded.has_separate_theory_practical_mtt,
+        has_separate_theory_practical_ett = excluded.has_separate_theory_practical_ett,
+        notes = excluded.notes,
+        semester_number = excluded.semester_number
+    `, [
+      id, scheme.userId, scheme.courseId, scheme.caEvaluationRule || 'all_mandatory',
+      scheme.caBestCount || 2, scheme.caWeightageTotal ?? 25, scheme.mttWeightageTotal ?? 20,
+      scheme.ettWeightageTotal ?? 50, scheme.attendanceWeightageTotal ?? 5,
+      scheme.hasSeparateTheoryPracticalMtt ? 1 : 0, scheme.hasSeparateTheoryPracticalEtt ? 1 : 0,
+      scheme.notes || null, semNum
+    ]);
+  }
+
+  return { ...scheme, id, semesterNumber: semNum };
+}
+
+export async function nativeDeleteAssessmentScheme(schemeId: string, userId: string): Promise<void> {
+  const db = await getNativeDb();
+  if (db) {
+    await db.execute('DELETE FROM course_assessment_schemes WHERE id = $1 AND user_id = $2', [schemeId, userId]);
+  }
+}
+
+/**
+ * Assessment Items Operations (CAs, MTTs, ETTs)
+ */
+export async function nativeSaveAssessmentItem(item: AssessmentItem): Promise<AssessmentItem> {
+  const db = await getNativeDb();
+  const id = item.id && item.id.length > 5 ? item.id : `as_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  const semNum = item.semesterNumber || 1;
+
+  if (db) {
+    await db.execute(`
+      INSERT INTO assessment_items (
+        id, user_id, course_id, scheme_id, category, custom_title, component_tag,
+        raw_max_marks, score, weightage_percent, is_compulsory, is_dropped,
+        exam_date, start_time, end_time, room_or_lab, seat_number, status, semester_number
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0, $12, $13, $14, $15, $16, $17, $18)
+      ON CONFLICT(id) DO UPDATE SET
+        custom_title = excluded.custom_title,
+        component_tag = excluded.component_tag,
+        raw_max_marks = excluded.raw_max_marks,
+        score = excluded.score,
+        weightage_percent = excluded.weightage_percent,
+        is_compulsory = excluded.is_compulsory,
+        exam_date = excluded.exam_date,
+        start_time = excluded.start_time,
+        end_time = excluded.end_time,
+        room_or_lab = excluded.room_or_lab,
+        seat_number = excluded.seat_number,
+        status = excluded.status,
+        semester_number = excluded.semester_number
+    `, [
+      id, item.userId, item.courseId, item.schemeId || null, item.category || 'continuous',
+      (item.customTitle || 'Assessment').trim(), item.componentTag || 'general',
+      item.rawMaxMarks ?? 30, item.score ?? null, item.weightagePercent ?? 12.5,
+      item.isCompulsory ? 1 : 0, item.examDate || null, item.startTime || null,
+      item.endTime || null, item.roomOrLab || null, item.seatNumber || null,
+      item.status || 'upcoming', semNum
+    ]);
+  }
+
+  return { ...item, id, semesterNumber: semNum };
+}
+
+export async function nativeDeleteAssessmentItem(itemId: string, userId: string): Promise<void> {
+  const db = await getNativeDb();
+  if (db) {
+    await db.execute('DELETE FROM assessment_items WHERE id = $1 AND user_id = $2', [itemId, userId]);
+  }
+}
+
+/**
+ * Attendance Policy Operations
+ */
+export async function nativeSaveAttendancePolicy(policy: UserAttendancePolicy): Promise<UserAttendancePolicy> {
+  const db = await getNativeDb();
+  if (!db || !policy.userId) return policy;
+
+  await db.execute(`
+    INSERT INTO user_attendance_policies (
+      user_id, max_attendance_marks, full_marks_floor, debarment_floor,
+      decrement_step_pct, internal_eligibility_threshold_pct, grading_scale,
+      custom_grade_boundaries, target_cgpa, updated_at
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, datetime('now'))
+    ON CONFLICT(user_id) DO UPDATE SET
+      max_attendance_marks = excluded.max_attendance_marks,
+      full_marks_floor = excluded.full_marks_floor,
+      debarment_floor = excluded.debarment_floor,
+      decrement_step_pct = excluded.decrement_step_pct,
+      internal_eligibility_threshold_pct = excluded.internal_eligibility_threshold_pct,
+      grading_scale = excluded.grading_scale,
+      custom_grade_boundaries = excluded.custom_grade_boundaries,
+      target_cgpa = excluded.target_cgpa,
+      updated_at = datetime('now')
+  `, [
+    policy.userId, policy.maxAttendanceMarks ?? 5, policy.fullMarksFloor ?? 90,
+    policy.debarmentFloor ?? 75, policy.decrementStepPct ?? 5,
+    policy.internalEligibilityThresholdPct ?? 40, policy.gradingScale || '10-point',
+    policy.customGradeBoundaries ? JSON.stringify(policy.customGradeBoundaries) : null,
+    policy.targetCgpa ?? 8.5
+  ]);
+
+  await db.execute(`
+    UPDATE users
+    SET target_cgpa = $1, grading_scale = $2
+    WHERE id = $3
+  `, [policy.targetCgpa ?? 8.5, policy.gradingScale || '10-point', policy.userId]);
+
+  return policy;
 }

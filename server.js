@@ -193,6 +193,64 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_overrides_user ON schedule_overrides(user_id);
   CREATE INDEX IF NOT EXISTS idx_overrides_date ON schedule_overrides(date);
+
+  CREATE TABLE IF NOT EXISTS course_assessment_schemes (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+    ca_evaluation_rule TEXT DEFAULT 'all_mandatory',
+    ca_best_count INTEGER DEFAULT 2,
+    ca_weightage_total REAL DEFAULT 25.0,
+    mtt_weightage_total REAL DEFAULT 20.0,
+    ett_weightage_total REAL DEFAULT 50.0,
+    attendance_weightage_total REAL DEFAULT 5.0,
+    has_separate_theory_practical_mtt INTEGER DEFAULT 0,
+    has_separate_theory_practical_ett INTEGER DEFAULT 0,
+    notes TEXT,
+    semester_number INTEGER DEFAULT 1,
+    created_at TEXT DEFAULT (datetime('now')),
+    UNIQUE(user_id, course_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_schemes_user ON course_assessment_schemes(user_id);
+  CREATE INDEX IF NOT EXISTS idx_schemes_course ON course_assessment_schemes(course_id);
+
+  CREATE TABLE IF NOT EXISTS assessment_items (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+    scheme_id TEXT REFERENCES course_assessment_schemes(id) ON DELETE CASCADE,
+    category TEXT NOT NULL,
+    custom_title TEXT NOT NULL,
+    component_tag TEXT DEFAULT 'general',
+    raw_max_marks REAL DEFAULT 30.0,
+    score REAL,
+    weightage_percent REAL DEFAULT 12.5,
+    is_compulsory INTEGER DEFAULT 0,
+    is_dropped INTEGER DEFAULT 0,
+    exam_date TEXT,
+    start_time TEXT,
+    end_time TEXT,
+    room_or_lab TEXT,
+    seat_number TEXT,
+    status TEXT DEFAULT 'upcoming',
+    semester_number INTEGER DEFAULT 1,
+    created_at TEXT DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_assessments_user ON assessment_items(user_id);
+  CREATE INDEX IF NOT EXISTS idx_assessments_course ON assessment_items(course_id);
+
+  CREATE TABLE IF NOT EXISTS user_attendance_policies (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    max_attendance_marks REAL DEFAULT 5.0,
+    full_marks_floor REAL DEFAULT 90.0,
+    debarment_floor REAL DEFAULT 75.0,
+    decrement_step_pct REAL DEFAULT 5.0,
+    internal_eligibility_threshold_pct REAL DEFAULT 40.0,
+    grading_scale TEXT DEFAULT '10-point',
+    custom_grade_boundaries TEXT,
+    target_cgpa REAL DEFAULT 8.5,
+    updated_at TEXT DEFAULT (datetime('now'))
+  );
 `);
 
 // Safe Schema Column Migrations
@@ -237,6 +295,11 @@ ensureColumn('attendance_records', 'periods_count', 'INTEGER DEFAULT 1');
 ensureColumn('exams', 'seat_number', 'TEXT');
 ensureColumn('exams', 'session', "TEXT DEFAULT 'morning'");
 ensureColumn('exams', 'is_result_awaiting', 'INTEGER DEFAULT 0');
+ensureColumn('courses', 'bonus_classes', 'INTEGER DEFAULT 0');
+ensureColumn('courses', 'bonus_percentage', 'REAL DEFAULT 0');
+ensureColumn('courses', 'bonus_reason', 'TEXT');
+ensureColumn('users', 'target_cgpa', 'REAL DEFAULT 8.5');
+ensureColumn('users', 'grading_scale', "TEXT DEFAULT '10-point'");
 
 console.log('✅ SQLite relational schema, multi-semester tables, exams, holidays & migrations verified.');
 
@@ -309,7 +372,10 @@ function fetchFullStudentData(userId, defaultTheme = 'dark-slate') {
            drive_folder_link as driveFolderLink,
            professor_email as professorEmail,
            cabin_room as cabinRoom,
-           COALESCE(semester_number, 1) as semesterNumber
+           COALESCE(semester_number, 1) as semesterNumber,
+           COALESCE(bonus_classes, 0) as bonusClasses,
+           COALESCE(bonus_percentage, 0) as bonusPercentage,
+           bonus_reason as bonusReason
     FROM courses
     WHERE user_id = ?
     ORDER BY created_at ASC
@@ -453,6 +519,69 @@ function fetchFullStudentData(userId, defaultTheme = 'dark-slate') {
     ORDER BY date ASC
   `).all(userId);
 
+  const assessmentSchemes = db.prepare(`
+    SELECT id, user_id as userId, course_id as courseId,
+           ca_evaluation_rule as caEvaluationRule,
+           ca_best_count as caBestCount,
+           ca_weightage_total as caWeightageTotal,
+           mtt_weightage_total as mttWeightageTotal,
+           ett_weightage_total as ettWeightageTotal,
+           attendance_weightage_total as attendanceWeightageTotal,
+           (has_separate_theory_practical_mtt = 1) as hasSeparateTheoryPracticalMtt,
+           (has_separate_theory_practical_ett = 1) as hasSeparateTheoryPracticalEtt,
+           notes, COALESCE(semester_number, 1) as semesterNumber,
+           created_at as createdAt
+    FROM course_assessment_schemes
+    WHERE user_id = ?
+    ORDER BY created_at ASC
+  `).all(userId).map(s => ({
+    ...s,
+    hasSeparateTheoryPracticalMtt: Boolean(s.hasSeparateTheoryPracticalMtt),
+    hasSeparateTheoryPracticalEtt: Boolean(s.hasSeparateTheoryPracticalEtt),
+  }));
+
+  const assessments = db.prepare(`
+    SELECT id, user_id as userId, course_id as courseId, scheme_id as schemeId,
+           category, custom_title as customTitle, component_tag as componentTag,
+           raw_max_marks as rawMaxMarks, score, weightage_percent as weightagePercent,
+           (is_compulsory = 1) as isCompulsory, (is_dropped = 1) as isDropped,
+           exam_date as examDate, start_time as startTime, end_time as endTime,
+           room_or_lab as roomOrLab, seat_number as seatNumber, status,
+           COALESCE(semester_number, 1) as semesterNumber, created_at as createdAt
+    FROM assessment_items
+    WHERE user_id = ?
+    ORDER BY exam_date ASC, created_at ASC
+  `).all(userId).map(a => ({
+    ...a,
+    isCompulsory: Boolean(a.isCompulsory),
+    isDropped: Boolean(a.isDropped),
+  }));
+
+  const policyRow = db.prepare(`
+    SELECT user_id as userId, max_attendance_marks as maxAttendanceMarks,
+           full_marks_floor as fullMarksFloor, debarment_floor as debarmentFloor,
+           decrement_step_pct as decrementStepPct,
+           internal_eligibility_threshold_pct as internalEligibilityThresholdPct,
+           grading_scale as gradingScale, custom_grade_boundaries as customGradeBoundariesRaw,
+           target_cgpa as targetCgpa
+    FROM user_attendance_policies
+    WHERE user_id = ?
+  `).get(userId);
+
+  let attendancePolicy = undefined;
+  if (policyRow) {
+    let customGradeBoundaries = undefined;
+    if (policyRow.customGradeBoundariesRaw) {
+      try {
+        customGradeBoundaries = JSON.parse(policyRow.customGradeBoundariesRaw);
+      } catch {
+        customGradeBoundaries = undefined;
+      }
+    }
+    const { customGradeBoundariesRaw, ...restPolicy } = policyRow;
+    attendancePolicy = { ...restPolicy, customGradeBoundaries };
+  }
+
   return {
     courses,
     timeSlots,
@@ -462,6 +591,9 @@ function fetchFullStudentData(userId, defaultTheme = 'dark-slate') {
     exams,
     holidays,
     scheduleOverrides,
+    assessmentSchemes,
+    assessments,
+    attendancePolicy,
     activeSemesterNumber,
     theme: defaultTheme,
     activeView: 'dashboard',
@@ -1046,6 +1178,9 @@ app.post('/api/courses', requireAuth, (req, res) => {
       professorEmail,
       cabinRoom,
       semesterNumber,
+      bonusClasses,
+      bonusPercentage,
+      bonusReason,
     } = req.body;
 
     const effectiveUserId = req.user.id || userId;
@@ -1056,6 +1191,8 @@ app.post('/api/courses', requireAuth, (req, res) => {
     const attended = Math.min(totalHeld, Math.max(0, parseInt(attendedClasses, 10) || 0));
     const baseHeld = Math.max(0, parseInt(baselineClassesHeld, 10) || 0);
     const baseAttended = Math.min(baseHeld, Math.max(0, parseInt(baselineAttendedClasses, 10) || 0));
+    const bClasses = Math.max(0, parseInt(bonusClasses, 10) || 0);
+    const bPct = Math.max(0, parseFloat(bonusPercentage) || 0);
     const courseId = crypto.randomUUID();
 
     db.prepare(`
@@ -1064,8 +1201,8 @@ app.post('/api/courses', requireAuth, (req, res) => {
         credits, attendance_goal, total_classes_held, attended_classes,
         baseline_classes_held, baseline_attended_classes,
         syllabus_url, drive_folder_link, professor_email, cabin_room,
-        semester_number
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        semester_number, bonus_classes, bonus_percentage, bonus_reason
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       courseId,
       effectiveUserId,
@@ -1084,7 +1221,10 @@ app.post('/api/courses', requireAuth, (req, res) => {
       driveFolderLink || null,
       professorEmail || null,
       cabinRoom || null,
-      semNumber
+      semNumber,
+      bClasses,
+      bPct,
+      bonusReason || null
     );
 
     const created = db.prepare(`
@@ -1097,7 +1237,10 @@ app.post('/api/courses', requireAuth, (req, res) => {
              drive_folder_link as driveFolderLink,
              professor_email as professorEmail,
              cabin_room as cabinRoom,
-             COALESCE(semester_number, 1) as semesterNumber
+             COALESCE(semester_number, 1) as semesterNumber,
+             COALESCE(bonus_classes, 0) as bonusClasses,
+             COALESCE(bonus_percentage, 0) as bonusPercentage,
+             bonus_reason as bonusReason
       FROM courses WHERE id = ?
     `).get(courseId);
 
@@ -1127,6 +1270,9 @@ app.put('/api/courses/:id', requireAuth, (req, res) => {
       driveFolderLink,
       professorEmail,
       cabinRoom,
+      bonusClasses,
+      bonusPercentage,
+      bonusReason,
     } = req.body;
 
     const existing = db.prepare('SELECT * FROM courses WHERE id = ? AND user_id = ?').get(id, req.user.id);
@@ -1150,7 +1296,10 @@ app.put('/api/courses/:id', requireAuth, (req, res) => {
           syllabus_url = ?,
           drive_folder_link = ?,
           professor_email = ?,
-          cabin_room = ?
+          cabin_room = ?,
+          bonus_classes = COALESCE(?, bonus_classes),
+          bonus_percentage = COALESCE(?, bonus_percentage),
+          bonus_reason = COALESCE(?, bonus_reason)
       WHERE id = ? AND user_id = ?
     `).run(
       code || null,
@@ -1168,6 +1317,9 @@ app.put('/api/courses/:id', requireAuth, (req, res) => {
       driveFolderLink !== undefined ? driveFolderLink : existing.drive_folder_link,
       professorEmail !== undefined ? professorEmail : existing.professor_email,
       cabinRoom !== undefined ? cabinRoom : existing.cabin_room,
+      bonusClasses !== undefined ? bonusClasses : null,
+      bonusPercentage !== undefined ? bonusPercentage : null,
+      bonusReason !== undefined ? bonusReason : null,
       id,
       req.user.id
     );
@@ -1182,7 +1334,10 @@ app.put('/api/courses/:id', requireAuth, (req, res) => {
              drive_folder_link as driveFolderLink,
              professor_email as professorEmail,
              cabin_room as cabinRoom,
-             COALESCE(semester_number, 1) as semesterNumber
+             COALESCE(semester_number, 1) as semesterNumber,
+             COALESCE(bonus_classes, 0) as bonusClasses,
+             COALESCE(bonus_percentage, 0) as bonusPercentage,
+             bonus_reason as bonusReason
       FROM courses WHERE id = ?
     `).get(id);
 
@@ -1198,6 +1353,267 @@ app.delete('/api/courses/:id', requireAuth, (req, res) => {
     const { id } = req.params;
     db.prepare('DELETE FROM courses WHERE id = ? AND user_id = ?').run(id, req.user.id);
     res.json({ success: true, id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ----------------------------------------------------------------------------
+// COURSE ASSESSMENT SCHEMES & EVALUATION ENDPOINTS
+// ----------------------------------------------------------------------------
+
+app.post('/api/assessment-schemes', requireAuth, (req, res) => {
+  try {
+    const {
+      id,
+      courseId,
+      caEvaluationRule,
+      caBestCount,
+      caWeightageTotal,
+      mttWeightageTotal,
+      ettWeightageTotal,
+      attendanceWeightageTotal,
+      hasSeparateTheoryPracticalMtt,
+      hasSeparateTheoryPracticalEtt,
+      notes,
+      semesterNumber,
+    } = req.body;
+
+    const schemeId = id && id.length > 5 ? id : crypto.randomUUID();
+    const userId = req.user.id;
+
+    db.prepare(`
+      INSERT INTO course_assessment_schemes (
+        id, user_id, course_id, ca_evaluation_rule, ca_best_count,
+        ca_weightage_total, mtt_weightage_total, ett_weightage_total,
+        attendance_weightage_total, has_separate_theory_practical_mtt,
+        has_separate_theory_practical_ett, notes, semester_number
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, course_id) DO UPDATE SET
+        ca_evaluation_rule = excluded.ca_evaluation_rule,
+        ca_best_count = excluded.ca_best_count,
+        ca_weightage_total = excluded.ca_weightage_total,
+        mtt_weightage_total = excluded.mtt_weightage_total,
+        ett_weightage_total = excluded.ett_weightage_total,
+        attendance_weightage_total = excluded.attendance_weightage_total,
+        has_separate_theory_practical_mtt = excluded.has_separate_theory_practical_mtt,
+        has_separate_theory_practical_ett = excluded.has_separate_theory_practical_ett,
+        notes = excluded.notes,
+        semester_number = excluded.semester_number
+    `).run(
+      schemeId,
+      userId,
+      courseId,
+      caEvaluationRule || 'all_mandatory',
+      caBestCount || 2,
+      caWeightageTotal !== undefined ? Number(caWeightageTotal) : 25,
+      mttWeightageTotal !== undefined ? Number(mttWeightageTotal) : 20,
+      ettWeightageTotal !== undefined ? Number(ettWeightageTotal) : 50,
+      attendanceWeightageTotal !== undefined ? Number(attendanceWeightageTotal) : 5,
+      hasSeparateTheoryPracticalMtt ? 1 : 0,
+      hasSeparateTheoryPracticalEtt ? 1 : 0,
+      notes || null,
+      Number(semesterNumber) || 1
+    );
+
+    const saved = db.prepare(`
+      SELECT id, user_id as userId, course_id as courseId,
+             ca_evaluation_rule as caEvaluationRule,
+             ca_best_count as caBestCount,
+             ca_weightage_total as caWeightageTotal,
+             mtt_weightage_total as mttWeightageTotal,
+             ett_weightage_total as ettWeightageTotal,
+             attendance_weightage_total as attendanceWeightageTotal,
+             (has_separate_theory_practical_mtt = 1) as hasSeparateTheoryPracticalMtt,
+             (has_separate_theory_practical_ett = 1) as hasSeparateTheoryPracticalEtt,
+             notes, COALESCE(semester_number, 1) as semesterNumber, created_at as createdAt
+      FROM course_assessment_schemes
+      WHERE user_id = ? AND course_id = ?
+    `).get(userId, courseId);
+
+    res.json(saved);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/assessment-schemes/:id', requireAuth, (req, res) => {
+  try {
+    const { id } = req.params;
+    db.prepare('DELETE FROM course_assessment_schemes WHERE id = ? AND user_id = ?').run(id, req.user.id);
+    res.json({ success: true, id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ----------------------------------------------------------------------------
+// ASSESSMENT ITEMS (CAS, MTTS, ETTS) ENDPOINTS
+// ----------------------------------------------------------------------------
+
+app.post('/api/assessments', requireAuth, (req, res) => {
+  try {
+    const {
+      id,
+      courseId,
+      schemeId,
+      category,
+      customTitle,
+      componentTag,
+      rawMaxMarks,
+      score,
+      weightagePercent,
+      isCompulsory,
+      examDate,
+      startTime,
+      endTime,
+      roomOrLab,
+      seatNumber,
+      status,
+      semesterNumber,
+    } = req.body;
+
+    const itemId = id && id.length > 5 ? id : crypto.randomUUID();
+    const userId = req.user.id;
+
+    db.prepare(`
+      INSERT INTO assessment_items (
+        id, user_id, course_id, scheme_id, category, custom_title, component_tag,
+        raw_max_marks, score, weightage_percent, is_compulsory, is_dropped,
+        exam_date, start_time, end_time, room_or_lab, seat_number, status, semester_number
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        custom_title = excluded.custom_title,
+        component_tag = excluded.component_tag,
+        raw_max_marks = excluded.raw_max_marks,
+        score = excluded.score,
+        weightage_percent = excluded.weightage_percent,
+        is_compulsory = excluded.is_compulsory,
+        exam_date = excluded.exam_date,
+        start_time = excluded.start_time,
+        end_time = excluded.end_time,
+        room_or_lab = excluded.room_or_lab,
+        seat_number = excluded.seat_number,
+        status = excluded.status,
+        semester_number = excluded.semester_number
+    `).run(
+      itemId,
+      userId,
+      courseId,
+      schemeId || null,
+      category || 'continuous',
+      (customTitle || 'Assessment').trim(),
+      componentTag || 'general',
+      rawMaxMarks !== undefined ? Number(rawMaxMarks) : 30,
+      score !== undefined && score !== null && score !== '' ? Number(score) : null,
+      weightagePercent !== undefined ? Number(weightagePercent) : 12.5,
+      isCompulsory ? 1 : 0,
+      examDate || null,
+      startTime || null,
+      endTime || null,
+      roomOrLab || null,
+      seatNumber || null,
+      status || 'upcoming',
+      Number(semesterNumber) || 1
+    );
+
+    const saved = db.prepare(`
+      SELECT id, user_id as userId, course_id as courseId, scheme_id as schemeId,
+             category, custom_title as customTitle, component_tag as componentTag,
+             raw_max_marks as rawMaxMarks, score, weightage_percent as weightagePercent,
+             (is_compulsory = 1) as isCompulsory, (is_dropped = 1) as isDropped,
+             exam_date as examDate, start_time as startTime, end_time as endTime,
+             room_or_lab as roomOrLab, seat_number as seatNumber, status,
+             COALESCE(semester_number, 1) as semesterNumber, created_at as createdAt
+      FROM assessment_items
+      WHERE id = ? AND user_id = ?
+    `).get(itemId, userId);
+
+    res.json(saved);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/assessments/:id', requireAuth, (req, res) => {
+  try {
+    const { id } = req.params;
+    db.prepare('DELETE FROM assessment_items WHERE id = ? AND user_id = ?').run(id, req.user.id);
+    res.json({ success: true, id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ----------------------------------------------------------------------------
+// USER ATTENDANCE & GRADING POLICY ENDPOINTS
+// ----------------------------------------------------------------------------
+
+app.post('/api/attendance-policy', requireAuth, (req, res) => {
+  try {
+    const {
+      maxAttendanceMarks,
+      fullMarksFloor,
+      debarmentFloor,
+      decrementStepPct,
+      internalEligibilityThresholdPct,
+      gradingScale,
+      customGradeBoundaries,
+      targetCgpa,
+    } = req.body;
+
+    const userId = req.user.id;
+
+    db.prepare(`
+      INSERT INTO user_attendance_policies (
+        user_id, max_attendance_marks, full_marks_floor, debarment_floor,
+        decrement_step_pct, internal_eligibility_threshold_pct, grading_scale,
+        custom_grade_boundaries, target_cgpa, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+      ON CONFLICT(user_id) DO UPDATE SET
+        max_attendance_marks = excluded.max_attendance_marks,
+        full_marks_floor = excluded.full_marks_floor,
+        debarment_floor = excluded.debarment_floor,
+        decrement_step_pct = excluded.decrement_step_pct,
+        internal_eligibility_threshold_pct = excluded.internal_eligibility_threshold_pct,
+        grading_scale = excluded.grading_scale,
+        custom_grade_boundaries = excluded.custom_grade_boundaries,
+        target_cgpa = excluded.target_cgpa,
+        updated_at = datetime('now')
+    `).run(
+      userId,
+      maxAttendanceMarks !== undefined ? Number(maxAttendanceMarks) : 5,
+      fullMarksFloor !== undefined ? Number(fullMarksFloor) : 90,
+      debarmentFloor !== undefined ? Number(debarmentFloor) : 75,
+      decrementStepPct !== undefined ? Number(decrementStepPct) : 5,
+      internalEligibilityThresholdPct !== undefined ? Number(internalEligibilityThresholdPct) : 40,
+      gradingScale || '10-point',
+      customGradeBoundaries ? JSON.stringify(customGradeBoundaries) : null,
+      targetCgpa !== undefined ? Number(targetCgpa) : 8.5
+    );
+
+    // Also update users table target_cgpa and grading_scale
+    db.prepare(`
+      UPDATE users
+      SET target_cgpa = ?, grading_scale = ?
+      WHERE id = ?
+    `).run(
+      targetCgpa !== undefined ? Number(targetCgpa) : 8.5,
+      gradingScale || '10-point',
+      userId
+    );
+
+    res.json({
+      userId,
+      maxAttendanceMarks: Number(maxAttendanceMarks ?? 5),
+      fullMarksFloor: Number(fullMarksFloor ?? 90),
+      debarmentFloor: Number(debarmentFloor ?? 75),
+      decrementStepPct: Number(decrementStepPct ?? 5),
+      internalEligibilityThresholdPct: Number(internalEligibilityThresholdPct ?? 40),
+      gradingScale: gradingScale || '10-point',
+      customGradeBoundaries,
+      targetCgpa: Number(targetCgpa ?? 8.5),
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

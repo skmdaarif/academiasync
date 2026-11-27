@@ -1,4 +1,21 @@
-import { UserAccount, StudentData, Course, TimeSlot, Task, AttendanceStatus, AttendanceRecord, AcademicSemester, AdmissionType, Exam, AcademicHoliday, ScheduleOverride, MidSemCatchupData } from '../types';
+import { 
+  UserAccount, 
+  StudentData, 
+  Course, 
+  TimeSlot, 
+  Task, 
+  AttendanceStatus, 
+  AttendanceRecord, 
+  AcademicSemester, 
+  AdmissionType, 
+  Exam, 
+  AcademicHoliday, 
+  ScheduleOverride, 
+  MidSemCatchupData,
+  CourseAssessmentScheme,
+  AssessmentItem,
+  UserAttendancePolicy
+} from '../types';
 import { getLocalDateString } from '../utils/timeUtils';
 import { isNativeApp } from './platform';
 import {
@@ -28,7 +45,12 @@ import {
   nativeWipeData,
   nativeBackfillSemesters,
   nativePromoteSemester,
-  nativeApplyMidSemCatchup
+  nativeApplyMidSemCatchup,
+  nativeSaveAssessmentScheme,
+  nativeDeleteAssessmentScheme,
+  nativeSaveAssessmentItem,
+  nativeDeleteAssessmentItem,
+  nativeSaveAttendancePolicy
 } from './nativeDb';
 
 const API_BASE = '/api';
@@ -1562,5 +1584,181 @@ export async function apiApplyMidSemCatchup(
 
   saveLocalStudentData(userId, data);
   return { success: true, data };
+}
+
+// ----------------------------------------------------------------------------
+// COURSE ASSESSMENT SCHEMES & EVALUATION RULES
+// ----------------------------------------------------------------------------
+
+export async function apiSaveAssessmentScheme(scheme: CourseAssessmentScheme): Promise<CourseAssessmentScheme> {
+  if (isNativeApp()) {
+    try {
+      return await nativeSaveAssessmentScheme(scheme);
+    } catch (e) {
+      console.warn('Native SQLite scheme save failed, falling back:', e);
+    }
+  }
+
+  try {
+    const res = await fetch(`${API_BASE}/assessment-schemes`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(scheme),
+    });
+    if (res.ok) return await res.json();
+  } catch {
+    // Fallback to local storage
+  }
+
+  if (scheme.userId) {
+    const data = getLocalStudentData(scheme.userId);
+    if (!data.assessmentSchemes) data.assessmentSchemes = [];
+    const idx = data.assessmentSchemes.findIndex((s) => s.courseId === scheme.courseId);
+    const id = scheme.id || `sch_${Date.now()}`;
+    const updatedScheme = { ...scheme, id };
+    if (idx >= 0) {
+      data.assessmentSchemes[idx] = updatedScheme;
+    } else {
+      data.assessmentSchemes.push(updatedScheme);
+    }
+    saveLocalStudentData(scheme.userId, data);
+    return updatedScheme;
+  }
+
+  return scheme;
+}
+
+export async function apiDeleteAssessmentScheme(schemeId: string, userId: string): Promise<void> {
+  if (isNativeApp()) {
+    try {
+      await nativeDeleteAssessmentScheme(schemeId, userId);
+      return;
+    } catch (e) {
+      console.warn('Native SQLite scheme delete failed, falling back:', e);
+    }
+  }
+
+  try {
+    await fetch(`${API_BASE}/assessment-schemes/${schemeId}`, {
+      method: 'DELETE',
+      headers: getAuthHeaders(),
+    });
+  } catch {
+    // Fallback to local storage
+  }
+
+  const data = getLocalStudentData(userId);
+  if (data.assessmentSchemes) {
+    data.assessmentSchemes = data.assessmentSchemes.filter((s) => s.id !== schemeId);
+    saveLocalStudentData(userId, data);
+  }
+}
+
+// ----------------------------------------------------------------------------
+// ASSESSMENT ITEMS (CAS, MTTS, ETTS)
+// ----------------------------------------------------------------------------
+
+export async function apiSaveAssessmentItem(item: AssessmentItem): Promise<AssessmentItem> {
+  if (isNativeApp()) {
+    try {
+      return await nativeSaveAssessmentItem(item);
+    } catch (e) {
+      console.warn('Native SQLite assessment item save failed, falling back:', e);
+    }
+  }
+
+  try {
+    const res = await fetch(`${API_BASE}/assessments`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(item),
+    });
+    if (res.ok) return await res.json();
+  } catch {
+    // Fallback to local storage
+  }
+
+  if (item.userId) {
+    const data = getLocalStudentData(item.userId);
+    if (!data.assessments) data.assessments = [];
+    const id = item.id && item.id.length > 5 ? item.id : `as_${Date.now()}`;
+    const updatedItem = { ...item, id };
+    const idx = data.assessments.findIndex((a) => a.id === id);
+    if (idx >= 0) {
+      data.assessments[idx] = updatedItem;
+    } else {
+      data.assessments.push(updatedItem);
+    }
+    saveLocalStudentData(item.userId, data);
+    return updatedItem;
+  }
+
+  return item;
+}
+
+export async function apiDeleteAssessmentItem(itemId: string, userId: string): Promise<void> {
+  if (isNativeApp()) {
+    try {
+      await nativeDeleteAssessmentItem(itemId, userId);
+      return;
+    } catch (e) {
+      console.warn('Native SQLite assessment item delete failed, falling back:', e);
+    }
+  }
+
+  try {
+    await fetch(`${API_BASE}/assessments/${itemId}`, {
+      method: 'DELETE',
+      headers: getAuthHeaders(),
+    });
+  } catch {
+    // Fallback to local storage
+  }
+
+  const data = getLocalStudentData(userId);
+  if (data.assessments) {
+    data.assessments = data.assessments.filter((a) => a.id !== itemId);
+    saveLocalStudentData(userId, data);
+  }
+}
+
+// ----------------------------------------------------------------------------
+// USER ATTENDANCE POLICY & GRADING SCALE
+// ----------------------------------------------------------------------------
+
+export async function apiSaveAttendancePolicy(policy: UserAttendancePolicy): Promise<UserAttendancePolicy> {
+  if (isNativeApp()) {
+    try {
+      return await nativeSaveAttendancePolicy(policy);
+    } catch (e) {
+      console.warn('Native SQLite policy save failed, falling back:', e);
+    }
+  }
+
+  try {
+    const res = await fetch(`${API_BASE}/attendance-policy`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(policy),
+    });
+    if (res.ok) return await res.json();
+  } catch {
+    // Fallback to local storage
+  }
+
+  if (policy.userId) {
+    const data = getLocalStudentData(policy.userId);
+    data.attendancePolicy = policy;
+    saveLocalStudentData(policy.userId, data);
+
+    const user = getLocalUser(policy.userId);
+    if (user) {
+      user.targetCgpa = policy.targetCgpa;
+      user.gradingScale = policy.gradingScale;
+      saveLocalUser(user);
+    }
+  }
+
+  return policy;
 }
 
