@@ -10,7 +10,8 @@ import {
   Exam,
   AcademicHoliday,
   ScheduleOverride,
-  MidSemCatchupData
+  MidSemCatchupData,
+  UserAttendancePolicy
 } from './types';
 import { 
   apiFetchStudentData, 
@@ -40,7 +41,8 @@ import {
   apiBackfillSemesters,
   apiPromoteSemester,
   apiApplyMidSemCatchup,
-  apiGetSavedProfiles
+  apiGetSavedProfiles,
+  apiSaveAttendancePolicy
 } from './services/api';
 import { THEMES } from './styles/themes';
 import { AuthScreen } from './components/AuthScreen';
@@ -603,6 +605,19 @@ export function App() {
             : c
         ),
       }));
+    }
+  };
+
+  const handleSaveAttendancePolicy = async (policy: UserAttendancePolicy) => {
+    if (!currentUser) return;
+    try {
+      const saved = await apiSaveAttendancePolicy({ ...policy, userId: currentUser.id });
+      setState((prev) => ({ ...prev, attendancePolicy: saved }));
+      setCurrentUser((prev) => prev ? { ...prev, targetCgpa: saved.targetCgpa, gradingScale: saved.gradingScale } : null);
+      showToast('Institutional grading and attendance policy updated.', 'success');
+    } catch (err) {
+      console.error('Error saving attendance policy:', err);
+      showToast('Failed to save policy.', 'error');
     }
   };
 
@@ -1229,6 +1244,7 @@ export function App() {
           state={state}
           onClose={() => setShowSettingsModal(false)}
           onUpdateUser={handleUpdateUser}
+          onSaveAttendancePolicy={handleSaveAttendancePolicy}
           onUpdateCourse={handleUpdateCourse}
           onDeleteCourse={handleDeleteCourse}
           onClearAllData={handleClearAllData}

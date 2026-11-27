@@ -2,6 +2,7 @@ import { useState, useMemo } from 'react';
 import { Course, StudentData, AttendanceStatus, UserAccount } from '../types';
 import { THEMES } from '../styles/themes';
 import { calculateAttendance, getRemainingClassesForCourse } from '../utils/timeUtils';
+import { calculateEffectiveAttendance, calculateAttendanceMarks } from '../utils/attendanceMarks';
 import { 
   PieChart, 
   ShieldCheck, 
@@ -22,7 +23,8 @@ import {
   Calendar,
   FlaskConical,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Gift
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
@@ -78,6 +80,43 @@ export function AttendanceCalculator({
   const [showBulkMatrix, setShowBulkMatrix] = useState(false);
   const [bulkBaselines, setBulkBaselines] = useState<Record<string, { held: number; attended: number }>>({});
   const [bulkMatrixSaving, setBulkMatrixSaving] = useState(false);
+
+  // Course Attendance Bonus & On-Duty State
+  const [bonusModalCourse, setBonusModalCourse] = useState<Course | null>(null);
+  const [bonusMode, setBonusMode] = useState<'classes' | 'percentage'>('classes');
+  const [tempBonusClasses, setTempBonusClasses] = useState<number>(0);
+  const [tempBonusPercentage, setTempBonusPercentage] = useState<number>(0);
+  const [tempBonusReason, setTempBonusReason] = useState<string>('');
+
+  const openBonusModal = (course: Course) => {
+    setBonusModalCourse(course);
+    setTempBonusClasses(course.bonusClasses || 0);
+    setTempBonusPercentage(course.bonusPercentage || 0);
+    setTempBonusReason(course.bonusReason || '');
+    setBonusMode((course.bonusPercentage || 0) > 0 ? 'percentage' : 'classes');
+  };
+
+  const handleApplyBonus = () => {
+    if (!bonusModalCourse) return;
+    onUpdateCourse({
+      ...bonusModalCourse,
+      bonusClasses: bonusMode === 'classes' ? tempBonusClasses : 0,
+      bonusPercentage: bonusMode === 'percentage' ? tempBonusPercentage : 0,
+      bonusReason: tempBonusReason.trim() || undefined,
+    });
+    setBonusModalCourse(null);
+  };
+
+  const handleClearBonus = () => {
+    if (!bonusModalCourse) return;
+    onUpdateCourse({
+      ...bonusModalCourse,
+      bonusClasses: 0,
+      bonusPercentage: 0,
+      bonusReason: undefined,
+    });
+    setBonusModalCourse(null);
+  };
 
   const theme = THEMES[state.theme] || THEMES['dark-slate'];
 
@@ -545,6 +584,9 @@ export function AttendanceCalculator({
       {/* Course-by-Course Attendance Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
         {state.courses.map((course) => {
+          const effectiveRes = calculateEffectiveAttendance(course);
+          const marksRes = calculateAttendanceMarks(effectiveRes.effectivePct, state.attendancePolicy);
+
           const remainingClasses = getRemainingClassesForCourse(
             course.id,
             state.timeSlots,
@@ -585,9 +627,14 @@ export function AttendanceCalculator({
                   >
                     {course.code}
                   </span>
-                  <div className="text-right">
+                  <div className="text-right flex items-center gap-2">
+                    {effectiveRes.hasBonus && (
+                      <span className="text-[10px] text-emerald-400 font-mono bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20">
+                        Effective
+                      </span>
+                    )}
                     <span className="text-xs font-bold font-mono" style={{ color: analysis.isPersonalGoalMet ? '#34d399' : analysis.isCollegeSafe ? '#fbbf24' : '#f87171' }}>
-                      {analysis.percentage}%
+                      {effectiveRes.effectivePct}%
                     </span>
                   </div>
                 </div>
@@ -600,6 +647,48 @@ export function AttendanceCalculator({
                     {course.professor}
                   </p>
                 )}
+
+                {/* Attendance Bonus & Marks Badges */}
+                <div className="flex items-center gap-1.5 mt-2 flex-wrap text-[11px]">
+                  {effectiveRes.hasBonus ? (
+                    <button
+                      type="button"
+                      onClick={() => openBonusModal(course)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-semibold hover:bg-emerald-500/25 transition-all"
+                      title="Click to modify attendance bonus or OD credit"
+                    >
+                      <Gift className="w-3 h-3 text-emerald-400" />
+                      <span>{effectiveRes.bonusClasses > 0 ? `+${effectiveRes.bonusClasses} OD Classes` : `+${effectiveRes.bonusPercentage}% Grace`}</span>
+                      <span className="opacity-75 font-normal">({effectiveRes.rawPct}% ➜ {effectiveRes.effectivePct}%)</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => openBonusModal(course)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/5 border border-white/10 text-slate-400 hover:text-white transition-all text-[10px]"
+                      title="Add OD / Duty Leave / Hackathon / Grace Attendance"
+                    >
+                      <Gift className="w-3 h-3 text-slate-400" />
+                      <span>+ OD / Bonus</span>
+                    </button>
+                  )}
+
+                  {marksRes.maxMarks > 0 && (
+                    <span 
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border font-semibold ${
+                        marksRes.isDebarred 
+                          ? 'bg-rose-500/15 border-rose-500/30 text-rose-300' 
+                          : marksRes.marksAwarded === marksRes.maxMarks 
+                          ? 'bg-amber-500/15 border-amber-500/30 text-amber-300' 
+                          : 'bg-white/5 border-white/10 text-slate-300'
+                      }`}
+                      title={marksRes.tierLabel}
+                    >
+                      <Award className="w-3 h-3 text-amber-400" />
+                      <span>{marksRes.marksAwarded}/{marksRes.maxMarks} M</span>
+                    </span>
+                  )}
+                </div>
 
                 {/* Course Resource Links & Cabin */}
                 {(course.driveFolderLink || course.syllabusUrl || course.professorEmail || course.cabinRoom) && (
@@ -882,6 +971,15 @@ export function AttendanceCalculator({
                     title="Undo last class entry"
                   >
                     <RotateCcw className="w-3 h-3" />
+                  </button>
+
+                  <button
+                    onClick={() => openBonusModal(course)}
+                    className="p-1.5 rounded-lg text-xs font-semibold text-emerald-300 hover:text-emerald-200 bg-emerald-500/10 border border-emerald-500/20 transition-colors flex items-center gap-1"
+                    title="Manage Attendance Bonus / On-Duty Leave"
+                  >
+                    <Gift className="w-3 h-3 text-emerald-400" />
+                    Bonus
                   </button>
 
                   <button
@@ -1383,6 +1481,215 @@ export function AttendanceCalculator({
                   className="px-5 py-2 rounded-xl text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 shadow-md font-bold transition-all disabled:opacity-50"
                 >
                   {bulkMatrixSaving ? 'Saving...' : 'Save All Baselines'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Attendance Bonus & On-Duty Leave Modal */}
+      {bonusModalCourse && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+          <div 
+            className="w-full max-w-md rounded-3xl p-6 border shadow-2xl relative"
+            style={{
+              backgroundColor: theme.headerBg,
+              borderColor: theme.cardBorder,
+            }}
+          >
+            <button
+              onClick={() => setBonusModalCourse(null)}
+              className="absolute right-4 top-4 p-2 rounded-xl text-slate-400 hover:text-white bg-white/5 transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <div className="flex items-center gap-2.5 mb-4">
+              <div 
+                className="w-10 h-10 rounded-2xl flex items-center justify-center font-bold text-white shadow-md"
+                style={{ backgroundColor: bonusModalCourse.color }}
+              >
+                <Gift className="w-5 h-5 text-white" />
+              </div>
+              <div>
+                <span className="text-[10px] font-mono font-bold text-emerald-400 uppercase tracking-wider">
+                  Attendance Bonus & OD Credit
+                </span>
+                <h3 className="font-bold text-base text-white line-clamp-1">
+                  {bonusModalCourse.name} ({bonusModalCourse.code})
+                </h3>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-300 mb-4">
+              Credit extra attended classes for On-Duty (OD), sports tournaments, hackathons, or grant a flat percentage grace from the dean.
+            </p>
+
+            {/* Mode Selector */}
+            <div className="grid grid-cols-2 gap-2 mb-4">
+              <button
+                type="button"
+                onClick={() => setBonusMode('classes')}
+                className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all text-center ${
+                  bonusMode === 'classes'
+                    ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/40 shadow-sm'
+                    : 'bg-white/5 text-slate-400 border-white/5 hover:text-white'
+                }`}
+              >
+                +N Extra Classes (OD)
+              </button>
+              <button
+                type="button"
+                onClick={() => setBonusMode('percentage')}
+                className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all text-center ${
+                  bonusMode === 'percentage'
+                    ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/40 shadow-sm'
+                    : 'bg-white/5 text-slate-400 border-white/5 hover:text-white'
+                }`}
+              >
+                +X% Grace Percentage
+              </button>
+            </div>
+
+            {/* Inputs */}
+            <div className="space-y-3 mb-5">
+              {bonusMode === 'classes' ? (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                    Number of Classes Credited (+N)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    {[1, 2, 3, 5, 8].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() => setTempBonusClasses(n)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors ${
+                          tempBonusClasses === n ? 'bg-emerald-500 text-slate-950 font-bold' : 'bg-white/5 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        +{n}
+                      </button>
+                    ))}
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      value={tempBonusClasses}
+                      onChange={(e) => setTempBonusClasses(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                      className="w-16 px-2 py-1 rounded-lg bg-white/5 border border-white/10 text-white font-mono text-center font-bold text-xs focus:outline-none"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                    Grace Percentage Boost (+X%)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    {[1, 2, 3, 5, 10].map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => setTempBonusPercentage(p)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors ${
+                          tempBonusPercentage === p ? 'bg-emerald-500 text-slate-950 font-bold' : 'bg-white/5 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        +{p}%
+                      </button>
+                    ))}
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      max="50"
+                      value={tempBonusPercentage}
+                      onChange={(e) => setTempBonusPercentage(Math.max(0, parseFloat(e.target.value) || 0))}
+                      className="w-16 px-2 py-1 rounded-lg bg-white/5 border border-white/10 text-white font-mono text-center font-bold text-xs focus:outline-none"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Reason or Event Tag (Optional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. Smart India Hackathon OD / Sports Meet / Medical"
+                  value={tempBonusReason}
+                  onChange={(e) => setTempBonusReason(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white text-xs focus:outline-none"
+                />
+              </div>
+
+              {/* Live Impact Preview */}
+              {(() => {
+                const held = Math.max(0, (bonusModalCourse.totalClasses || 0) + (bonusModalCourse.baselineClassesHeld || 0));
+                const att = Math.max(0, (bonusModalCourse.attendedClasses || 0) + (bonusModalCourse.baselineAttendedClasses || 0));
+                const rawPct = held > 0 ? (att / held) * 100 : 100;
+
+                const bClasses = bonusMode === 'classes' ? tempBonusClasses : 0;
+                const bPct = bonusMode === 'percentage' ? tempBonusPercentage : 0;
+
+                const effectiveAtt = Math.min(held + bClasses, att + bClasses);
+                let effectivePct = held > 0 ? (effectiveAtt / held) * 100 : 100;
+                if (bPct > 0) effectivePct += bPct;
+                effectivePct = Math.min(100, Math.max(0, effectivePct));
+
+                const isSafe = effectivePct >= collegeMin;
+
+                return (
+                  <div className="p-3 rounded-2xl bg-black/40 border border-white/10 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">Raw Attendance:</span>
+                      <span className="font-mono text-slate-300">{rawPct.toFixed(1)}% ({att}/{held} classes)</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">Effective Attendance:</span>
+                      <span className={`font-mono font-bold ${isSafe ? 'text-emerald-300' : 'text-rose-400'}`}>
+                        {effectivePct.toFixed(1)}% {isSafe ? '(Safe from Debarment)' : '(Still in Debarment Risk)'}
+                      </span>
+                    </div>
+                    {bClasses > 0 && (
+                      <p className="text-[10px] text-emerald-400 mt-1">
+                        ✓ {bClasses} classes added to attended total. Raw lecture logs remain intact.
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
+
+            {/* Actions */}
+            <div className="flex items-center justify-between pt-2 border-t border-white/10">
+              {(bonusModalCourse.bonusClasses || bonusModalCourse.bonusPercentage) ? (
+                <button
+                  type="button"
+                  onClick={handleClearBonus}
+                  className="px-3 py-2 rounded-xl text-xs font-semibold text-rose-400 hover:text-rose-300 bg-rose-500/10 hover:bg-rose-500/20 transition-colors"
+                >
+                  Clear Bonus
+                </button>
+              ) : <div />}
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBonusModalCourse(null)}
+                  className="px-3 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleApplyBonus}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 shadow-md transition-all font-bold"
+                >
+                  Apply Attendance Bonus
                 </button>
               </div>
             </div>
