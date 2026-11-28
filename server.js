@@ -298,6 +298,9 @@ ensureColumn('exams', 'is_result_awaiting', 'INTEGER DEFAULT 0');
 ensureColumn('courses', 'bonus_classes', 'INTEGER DEFAULT 0');
 ensureColumn('courses', 'bonus_percentage', 'REAL DEFAULT 0');
 ensureColumn('courses', 'bonus_reason', 'TEXT');
+ensureColumn('users', 'username', 'TEXT UNIQUE');
+ensureColumn('users', 'pin', 'TEXT');
+ensureColumn('users', 'require_pin_on_switch', 'INTEGER DEFAULT 0');
 ensureColumn('users', 'target_cgpa', 'REAL DEFAULT 8.5');
 ensureColumn('users', 'grading_scale', "TEXT DEFAULT '10-point'");
 
@@ -610,7 +613,9 @@ app.post('/api/auth/register', async (req, res) => {
     const {
       name,
       email,
+      username,
       password,
+      pin,
       country,
       collegeName,
       branch,
@@ -627,8 +632,22 @@ app.post('/api/auth/register', async (req, res) => {
       midSemCatchup,
     } = req.body;
 
-    if (!email || !password || !name) {
-      return res.status(400).json({ error: 'Name, email, and password are required.' });
+    if ((!email && !username) || !password || !name) {
+      return res.status(400).json({ error: 'Name, credentials (email or username), and password are required.' });
+    }
+
+    // Username validation if provided
+    let cleanUsername = null;
+    if (username && username.trim()) {
+      cleanUsername = username.trim();
+      const usernameRegex = /^[a-zA-Z_][a-zA-Z0-9_\.\^-]{5,24}$/;
+      if (!usernameRegex.test(cleanUsername)) {
+        return res.status(400).json({ error: 'Username must be 6-25 characters, start with a letter or underscore, and contain only letters, numbers, and _, -, ., ^.' });
+      }
+      const existingUser = db.prepare('SELECT id FROM users WHERE username = ?').get(cleanUsername);
+      if (existingUser) {
+        return res.status(409).json({ error: 'This username is already taken. Please choose another.' });
+      }
     }
 
     // Password Complexity Rules
@@ -648,10 +667,12 @@ app.post('/api/auth/register', async (req, res) => {
       return res.status(400).json({ error: 'Password must contain at least one special character (!@#$%^&*).' });
     }
 
-    const normalizedEmail = email.trim().toLowerCase();
-    const existing = db.prepare('SELECT id FROM users WHERE LOWER(email) = ?').get(normalizedEmail);
-    if (existing) {
-      return res.status(409).json({ error: 'An account with this email already exists. Please log in.' });
+    const normalizedEmail = email ? email.trim().toLowerCase() : null;
+    if (normalizedEmail) {
+      const existing = db.prepare('SELECT id FROM users WHERE LOWER(email) = ?').get(normalizedEmail);
+      if (existing) {
+        return res.status(409).json({ error: 'An account with this email already exists. Please log in.' });
+      }
     }
 
     const salt = await bcrypt.genSalt(10);
@@ -672,16 +693,18 @@ app.post('/api/auth/register', async (req, res) => {
     const registerTx = db.transaction(() => {
       db.prepare(`
         INSERT INTO users (
-          id, full_name, email, password_hash, country, college_name,
+          id, full_name, email, username, pin, password_hash, country, college_name,
           branch, degree_type, semester, total_semesters,
           college_min_attendance, personal_attendance_goal, target_attendance_percentage,
           theme_preference, admission_type, active_semester_number,
           semester_start_date, classes_end_date, student_batch, excused_policy, initial_attendance_pct
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         userId,
         name.trim(),
         normalizedEmail,
+        cleanUsername,
+        pin ? pin.trim() : null,
         passwordHash,
         country || 'India',
         collegeName || 'National Institute of Technology',
@@ -815,7 +838,10 @@ app.post('/api/auth/register', async (req, res) => {
     const user = {
       id: userId,
       name: name.trim(),
-      email: normalizedEmail,
+      email: normalizedEmail || undefined,
+      username: cleanUsername || undefined,
+      pin: pin ? pin.trim() : undefined,
+      requirePinOnSwitch: Boolean(pin && pin.trim()),
       country: country || 'India',
       collegeName: collegeName || 'National Institute of Technology',
       branch: branch || 'Computer Science & Engineering',
@@ -852,23 +878,23 @@ app.post('/api/auth/register', async (req, res) => {
 // 2. Login Student
 app.post('/api/auth/login', async (req, res) => {
   try {
-    const { email, password } = req.body;
-    if (!email || !password) {
-      return res.status(400).json({ error: 'Email and password are required.' });
+    const { email, username, password } = req.body;
+    const identifier = (username || email || '').trim();
+    if (!identifier || !password) {
+      return res.status(400).json({ error: 'Username or email, and password are required.' });
     }
 
-    const normalizedEmail = email.trim().toLowerCase();
     const userRow = db.prepare(`
-      SELECT id, full_name, email, password_hash, country, college_name,
+      SELECT id, full_name, email, username, pin, require_pin_on_switch, password_hash, country, college_name,
              branch, degree_type, semester, total_semesters,
              college_min_attendance, personal_attendance_goal, target_attendance_percentage,
              theme_preference, semester_start_date, classes_end_date, admission_type, active_semester_number,
              student_batch, excused_policy, initial_attendance_pct
-      FROM users WHERE LOWER(email) = ?
-    `).get(normalizedEmail);
+      FROM users WHERE (username = ? AND username IS NOT NULL) OR LOWER(email) = LOWER(?)
+    `).get(identifier, identifier);
 
     if (!userRow) {
-      return res.status(404).json({ error: 'No account found with this email. Please sign up.' });
+      return res.status(404).json({ error: 'No account found with these credentials. Please sign up.' });
     }
 
     const match = await bcrypt.compare(password, userRow.password_hash);
@@ -883,7 +909,10 @@ app.post('/api/auth/login', async (req, res) => {
     const user = {
       id: userRow.id,
       name: userRow.full_name,
-      email: userRow.email,
+      email: userRow.email || undefined,
+      username: userRow.username || undefined,
+      pin: userRow.pin || undefined,
+      requirePinOnSwitch: Boolean(userRow.pin),
       country: userRow.country,
       collegeName: userRow.college_name,
       branch: userRow.branch,

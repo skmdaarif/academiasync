@@ -311,6 +311,7 @@ export async function getNativeDb() {
       try { await db.execute('ALTER TABLE courses ADD COLUMN bonus_reason TEXT;'); } catch {}
       try { await db.execute('ALTER TABLE users ADD COLUMN target_cgpa REAL DEFAULT 8.5;'); } catch {}
       try { await db.execute("ALTER TABLE users ADD COLUMN grading_scale TEXT DEFAULT '10-point';"); } catch {}
+      try { await db.execute('ALTER TABLE users ADD COLUMN username TEXT UNIQUE;'); } catch {}
 
       dbInstance = db;
       return db;
@@ -334,7 +335,7 @@ export async function nativeGetUsers(): Promise<UserAccount[]> {
 
   try {
     const rows = await db.select(`
-      SELECT id, full_name as name, email, pin, country, college_name as collegeName,
+      SELECT id, full_name as name, email, username, pin, country, college_name as collegeName,
              branch, degree_type as degreeType, semester, total_semesters as totalSemesters,
              active_semester_number as activeSemesterNumber, admission_type as admissionType,
              semester_start_date as semesterStartDate, classes_end_date as classesEndDate,
@@ -351,6 +352,9 @@ export async function nativeGetUsers(): Promise<UserAccount[]> {
 
     return (rows as any[]).map((r) => ({
       ...r,
+      email: r.email || undefined,
+      username: r.username || undefined,
+      pin: r.pin || undefined,
       collegeMinAttendance: Number(r.collegeMinAttendance || 75),
       personalGoalAttendance: Number(r.personalGoalAttendance || 90),
       targetAttendance: Number(r.collegeMinAttendance || 75),
@@ -376,14 +380,15 @@ export async function nativeSaveUser(user: UserAccount): Promise<void> {
 
   await db.execute(`
     INSERT INTO users (
-      id, full_name, email, pin, country, college_name, branch, degree_type,
+      id, full_name, email, username, pin, country, college_name, branch, degree_type,
       semester, total_semesters, active_semester_number, admission_type,
       semester_start_date, classes_end_date, student_batch, excused_policy,
       initial_attendance_pct, college_min_attendance, personal_attendance_goal,
       target_attendance_percentage, theme_preference, avatar_color
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
     ON CONFLICT(id) DO UPDATE SET
       full_name = excluded.full_name,
+      username = COALESCE(excluded.username, users.username),
       pin = COALESCE(excluded.pin, users.pin),
       country = excluded.country,
       college_name = excluded.college_name,
@@ -406,7 +411,8 @@ export async function nativeSaveUser(user: UserAccount): Promise<void> {
   `, [
     user.id,
     user.name,
-    user.email.toLowerCase().trim(),
+    user.email ? user.email.toLowerCase().trim() : null,
+    user.username ? user.username.trim() : null,
     user.pin || null,
     user.country || 'India',
     user.collegeName || 'University',
@@ -1179,6 +1185,10 @@ export async function nativeUpdateProfile(userId: string, updates: Partial<UserA
   if (updates.pin !== undefined) {
     fields.push(`pin = $${idx++}`);
     params.push(updates.pin);
+  }
+  if (updates.username !== undefined) {
+    fields.push(`username = $${idx++}`);
+    params.push(updates.username);
   }
   if (updates.avatarColor !== undefined) {
     fields.push(`avatar_color = $${idx++}`);

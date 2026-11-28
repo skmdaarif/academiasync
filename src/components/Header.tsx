@@ -574,7 +574,7 @@ export function Header({
                       {user.name}
                     </p>
                     <p className="text-[11px] text-slate-400 truncate">
-                      {user.email}
+                      {user.username ? `@${user.username}` : user.email || 'Offline Student'}
                     </p>
                   </div>
 

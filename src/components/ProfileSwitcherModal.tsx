@@ -58,13 +58,13 @@ export function ProfileSwitcherModal({
   };
 
   const handleKeypadPress = (digit: string) => {
-    if (pinInput.length >= 4) return;
+    if (pinInput.length >= 6) return;
     setErrorMessage('');
     const nextPin = pinInput + digit;
     setPinInput(nextPin);
 
-    // Auto-verify on 4th digit
-    if (nextPin.length === 4 && selectedUser) {
+    // Auto-verify on 6th digit
+    if (nextPin.length === 6 && selectedUser) {
       verifyPin(nextPin, selectedUser);
     }
   };
@@ -204,12 +204,17 @@ export function ProfileSwitcherModal({
                         {initials || <GraduationCap className="w-5 h-5" />}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-bold text-sm text-white truncate">
                             {u.name}
                           </span>
+                          {u.username && (
+                            <span className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                              @{u.username}
+                            </span>
+                          )}
                           {u.pin ? (
-                            <span title="Protected by 4-digit PIN">
+                            <span title="Protected by 6-digit PIN">
                               <Lock className="w-3 h-3 text-amber-400 shrink-0" />
                             </span>
                           ) : null}
@@ -266,11 +271,11 @@ export function ProfileSwitcherModal({
                 .toUpperCase()}
             </div>
             <h4 className="font-bold text-sm text-white">{selectedUser.name}</h4>
-            <p className="text-[11px] text-slate-400 mb-4">Enter 4-digit PIN to switch profile</p>
+            <p className="text-[11px] text-slate-400 mb-4">Enter 6-digit PIN to switch profile</p>
 
-            {/* 4 Circular PIN Dots */}
-            <div className={`flex items-center gap-3.5 mb-5 ${isShaking ? 'animate-bounce' : ''}`}>
-              {[0, 1, 2, 3].map((index) => {
+            {/* 6 Circular PIN Dots */}
+            <div className={`flex items-center gap-3 mb-5 ${isShaking ? 'animate-bounce' : ''}`}>
+              {[0, 1, 2, 3, 4, 5].map((index) => {
                 const isFilled = pinInput.length > index;
                 return (
                   <div

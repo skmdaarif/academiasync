@@ -102,7 +102,7 @@ export function registerStudent(params: SignUpParams): { success: boolean; error
     return { success: false, error: pwdErr };
   }
 
-  const existing = users.find((u) => u.email.toLowerCase() === normalizedEmail);
+  const existing = users.find((u) => u.email && u.email.toLowerCase() === normalizedEmail);
   if (existing) {
     return { success: false, error: 'An account with this email address already exists. Please sign in.' };
   }
@@ -146,7 +146,7 @@ export function registerStudent(params: SignUpParams): { success: boolean; error
 export function loginStudent(email: string, password: string): { success: boolean; error?: string; user?: UserAccount } {
   const users = getRegisteredUsers();
   const normalizedEmail = email.trim().toLowerCase();
-  const user = users.find((u) => u.email.toLowerCase() === normalizedEmail);
+  const user = users.find((u) => (u.username === email.trim()) || (u.email && u.email.toLowerCase() === normalizedEmail));
 
   if (!user) {
     return { success: false, error: 'No student account found with this email. Please create an account.' };

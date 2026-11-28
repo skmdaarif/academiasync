@@ -107,7 +107,7 @@ export function getLocalUser(userId: string): UserAccount | undefined {
 
 export function saveLocalUser(user: UserAccount) {
   try {
-    const users = getLocalUsers().filter((u) => u.id !== user.id && u.email !== user.email);
+    const users = getLocalUsers().filter((u) => u.id !== user.id && (!user.email || u.email !== user.email) && (!user.username || u.username !== user.username));
     users.push(user);
     localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(users));
   } catch {
@@ -171,7 +171,8 @@ export async function apiCheckHealth(): Promise<{ isOnline: boolean; mode: 'sqli
 
 export interface RegisterPayload {
   name: string;
-  email: string;
+  email?: string;
+  username?: string;
   password?: string;
   pin?: string;
   requirePinOnSwitch?: boolean;
@@ -201,7 +202,8 @@ export async function apiRegister(payload: RegisterPayload): Promise<{ success: 
       const newUser: UserAccount = {
         id: localId,
         name: payload.name.trim(),
-        email: payload.email.trim().toLowerCase(),
+        email: payload.email ? payload.email.trim().toLowerCase() : undefined,
+        username: payload.username ? payload.username.trim() : undefined,
         country: payload.country || 'India',
         collegeName: payload.collegeName || 'University',
         branch: payload.branch || 'Computer Science',
@@ -280,7 +282,8 @@ export async function apiRegister(payload: RegisterPayload): Promise<{ success: 
   const localUser: UserAccount = {
     id: localId,
     name: payload.name.trim(),
-    email: payload.email.trim().toLowerCase(),
+    email: payload.email ? payload.email.trim().toLowerCase() : undefined,
+    username: payload.username ? payload.username.trim() : undefined,
     country: payload.country || 'India',
     collegeName: payload.collegeName || 'University',
     branch: payload.branch || 'Computer Science',
@@ -391,12 +394,15 @@ export async function apiRegister(payload: RegisterPayload): Promise<{ success: 
   };
 }
 
-export async function apiLogin(email: string, password: string, staySignedIn?: boolean): Promise<{ success: boolean; error?: string; token?: string; user?: UserAccount; data?: StudentData; mode: 'sqlite' | 'local' }> {
+export async function apiLogin(identifier: string, password: string, staySignedIn?: boolean): Promise<{ success: boolean; error?: string; token?: string; user?: UserAccount; data?: StudentData; mode: 'sqlite' | 'local' }> {
+  const raw = identifier.trim();
+  const normalizedLower = raw.toLowerCase();
+
   if (isNativeApp()) {
     try {
       const users = await nativeGetUsers();
-      const normalized = email.trim().toLowerCase();
-      const matched = users.find((u) => u.email === normalized);
+      // Case-sensitive exact match on username, or case-insensitive match on legacy email:
+      const matched = users.find((u) => u.username === raw || (u.email && u.email.toLowerCase() === normalizedLower));
       if (matched) {
         matched.staySignedIn = staySignedIn ?? true;
         const data = await nativeFetchStudentData(matched.id);
@@ -416,7 +422,7 @@ export async function apiLogin(email: string, password: string, staySignedIn?: b
     const res = await fetch(`${API_BASE}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email: raw, username: raw, password }),
     });
     const json = await res.json();
     if (res.ok && json.success) {
@@ -431,9 +437,8 @@ export async function apiLogin(email: string, password: string, staySignedIn?: b
   }
 
   // Check local storage accounts
-  const normalized = email.trim().toLowerCase();
   const localUsers = getLocalUsers();
-  const matched = localUsers.find((u) => u.email === normalized);
+  const matched = localUsers.find((u) => u.username === raw || (u.email && u.email.toLowerCase() === normalizedLower));
   if (matched) {
     matched.staySignedIn = staySignedIn ?? true;
     const localData = getLocalStudentData(matched.id);

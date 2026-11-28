@@ -22,7 +22,8 @@ export interface AcademicSemester {
 
 export interface UserAccount {
   id: string;
-  email: string;
+  email?: string; // Required for web accounts; optional for offline accounts
+  username?: string; // Required for offline accounts (case-sensitive); optional for web accounts
   passwordHash?: string;
   name: string;
   country: string;
@@ -45,7 +46,7 @@ export interface UserAccount {
   excusedPolicy?: 'exemption' | 'credit'; // 'exemption' (default): excludes from total classes; 'credit': counts as attended
   theme?: ThemeKey;
   staySignedIn?: boolean;
-  pin?: string; // Optional 4-6 digit quick switch PIN
+  pin?: string; // Optional 6-digit quick switch PIN
   requirePinOnSwitch?: boolean; // Whether PIN entry is required when switching to this user
   avatarColor?: string; // Profile visual accent color
   storageMode?: 'sqlite' | 'local' | 'postgres';

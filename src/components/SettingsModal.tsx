@@ -14,9 +14,12 @@ import {
 } from '../types';
 import { THEMES } from '../styles/themes';
 import { getLocalDateString } from '../utils/timeUtils';
+import { isNativeApp } from '../services/platform';
+import { validateUsername, validate6DigitPin } from '../utils/usernameValidation';
 import { 
   X, 
   User, 
+  AtSign,
   BookOpen, 
   Trash2, 
   Check, 
@@ -134,8 +137,27 @@ export function SettingsModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (isNativeApp() && formData.username && formData.username.trim()) {
+      const uRes = validateUsername(formData.username.trim());
+      if (!uRes.isValid) {
+        alert(uRes.error || 'Please enter a valid username.');
+        return;
+      }
+    }
+
+    if (formData.pin && formData.pin.trim()) {
+      const pRes = validate6DigitPin(formData.pin.trim());
+      if (!pRes.isValid) {
+        alert(pRes.error || 'PIN must be exactly 6 numeric digits.');
+        return;
+      }
+    }
+
     const updatedUser: UserAccount = {
       ...formData,
+      username: formData.username?.trim() || undefined,
+      pin: formData.pin?.trim() || undefined,
       targetCgpa: policyData.targetCgpa,
       gradingScale: policyData.gradingScale,
     };
@@ -221,6 +243,44 @@ export function SettingsModal({
               />
             </div>
 
+            {isNativeApp() ? (
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-semibold text-slate-300">
+                    Username Handle
+                  </label>
+                  <span className="text-[10px] text-indigo-400 font-mono font-bold">Case-Sensitive</span>
+                </div>
+                <div className="relative">
+                  <AtSign className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
+                  <input
+                    type="text"
+                    value={formData.username || ''}
+                    onChange={(e) => setFormData({ ...formData, username: e.target.value })}
+                    placeholder="e.g. Aarif_99 or _developer"
+                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white font-mono text-xs focus:outline-none focus:border-indigo-400"
+                  />
+                </div>
+                <span className="text-[10px] text-slate-400 mt-0.5 block">
+                  6-25 characters, letters, numbers, and _, -, ., ^ (starts with letter or _)
+                </span>
+              </div>
+            ) : (
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  College / University Name
+                </label>
+                <input
+                  type="text"
+                  value={formData.collegeName}
+                  onChange={(e) => setFormData({ ...formData, collegeName: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white focus:outline-none"
+                />
+              </div>
+            )}
+          </div>
+
+          {isNativeApp() && (
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1">
                 College / University Name
@@ -232,7 +292,7 @@ export function SettingsModal({
                 className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white focus:outline-none"
               />
             </div>
-          </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
@@ -872,7 +932,7 @@ export function SettingsModal({
                 <input
                   type="password"
                   maxLength={6}
-                  placeholder="Set 4-digit PIN (optional)"
+                  placeholder="Set 6-digit PIN (optional)"
                   value={formData.pin || ''}
                   onChange={(e) => {
                     const cleaned = e.target.value.replace(/\D/g, '').slice(0, 6);

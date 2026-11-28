@@ -6,9 +6,11 @@ import { DEGREE_PROGRAMS, getSemestersForDegree } from '../data/degrees';
 import { getDemoStudentUser, getDemoStudentData } from '../data/demoSchedule';
 import { getLocalDateString } from '../utils/timeUtils';
 import { isNativeApp } from '../services/platform';
+import { validateUsername, validate6DigitPin } from '../utils/usernameValidation';
 import { 
   GraduationCap, 
   Mail, 
+  AtSign,
   Lock, 
   User, 
   Building2, 
@@ -56,6 +58,7 @@ export function AuthScreen({ onAuthenticated, sessionExpiredNotice }: AuthScreen
   // Form State
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [country, setCountry] = useState('India');
   const [collegeName, setCollegeName] = useState(COUNTRIES_UNIVERSITIES[0].universities[0]);
@@ -192,10 +195,29 @@ export function AuthScreen({ onAuthenticated, sessionExpiredNotice }: AuthScreen
           setLoading(false);
           return;
         }
-        if (!email.trim() || !email.includes('@')) {
-          setError('Please provide a valid email address.');
-          setLoading(false);
-          return;
+
+        if (isNativeApp()) {
+          const uVal = validateUsername(username);
+          if (!uVal.isValid) {
+            setError(uVal.error || 'Please provide a valid username.');
+            setLoading(false);
+            return;
+          }
+        } else {
+          if (!email.trim() || !email.includes('@')) {
+            setError('Please provide a valid email address.');
+            setLoading(false);
+            return;
+          }
+        }
+
+        if (pin.trim()) {
+          const pVal = validate6DigitPin(pin);
+          if (!pVal.isValid) {
+            setError(pVal.error || 'PIN must be exactly 6 numeric digits.');
+            setLoading(false);
+            return;
+          }
         }
 
         // Standard Password Constraints
@@ -256,7 +278,8 @@ export function AuthScreen({ onAuthenticated, sessionExpiredNotice }: AuthScreen
 
         const res = await apiRegister({
           name,
-          email,
+          email: !isNativeApp() ? email.trim() : undefined,
+          username: isNativeApp() ? username.trim() : undefined,
           password,
           country,
           collegeName: finalCollege,
@@ -282,13 +305,14 @@ export function AuthScreen({ onAuthenticated, sessionExpiredNotice }: AuthScreen
           setError(res.error || 'Failed to register.');
         }
       } else {
-        if (!email.trim() || !password) {
-          setError('Please enter your email and password.');
+        const loginIdentifier = isNativeApp() ? username.trim() : email.trim();
+        if (!loginIdentifier || !password) {
+          setError(isNativeApp() ? 'Please enter your username and password.' : 'Please enter your email and password.');
           setLoading(false);
           return;
         }
 
-        const res = await apiLogin(email, password, staySignedIn);
+        const res = await apiLogin(loginIdentifier, password, staySignedIn);
         if (res.success && res.user && res.data) {
           onAuthenticated({ ...res.user, staySignedIn }, res.data);
         } else {
@@ -485,7 +509,7 @@ export function AuthScreen({ onAuthenticated, sessionExpiredNotice }: AuthScreen
                 {selectedProfileForPin.name.charAt(0).toUpperCase()}
               </div>
               <h3 className="text-sm font-bold text-white">{selectedProfileForPin.name}</h3>
-              <p className="text-xs text-slate-400">Enter your 4-digit PIN to switch to this profile</p>
+              <p className="text-xs text-slate-400">Enter your 6-digit PIN to switch to this profile</p>
             </div>
 
             {pinError && (
@@ -499,17 +523,17 @@ export function AuthScreen({ onAuthenticated, sessionExpiredNotice }: AuthScreen
                 type="password"
                 maxLength={6}
                 autoFocus
-                placeholder="••••"
+                placeholder="••••••"
                 value={quickPinInput}
                 onChange={(e) => {
                   setPinError('');
                   setQuickPinInput(e.target.value.replace(/\D/g, '').slice(0, 6));
                 }}
-                className="w-40 mx-auto block px-4 py-2 rounded-xl bg-black/40 border border-white/20 text-white font-mono text-xl tracking-[0.5em] text-center focus:outline-none focus:border-indigo-400"
+                className="w-48 mx-auto block px-4 py-2 rounded-xl bg-black/40 border border-white/20 text-white font-mono text-xl tracking-[0.5em] text-center focus:outline-none focus:border-indigo-400"
               />
               <button
                 type="submit"
-                disabled={loading || quickPinInput.length < 4}
+                disabled={loading || quickPinInput.length !== 6}
                 className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold text-xs shadow-lg transition-all"
               >
                 {loading ? 'Unlocking...' : 'Unlock Profile'}
@@ -1361,23 +1385,83 @@ export function AuthScreen({ onAuthenticated, sessionExpiredNotice }: AuthScreen
             </>
           )}
 
-          {/* Email Address */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1">
-              Student Email Address *
-            </label>
-            <div className="relative">
-              <Mail className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
-              <input
-                type="email"
-                placeholder="student@college.edu"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-                className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-white/5 border border-white/10 text-white text-xs placeholder:text-slate-500 focus:outline-none focus:border-indigo-400"
-              />
+          {/* Email Address (Web Mode) vs Username (Offline Desktop Mode) */}
+          {!isNativeApp() ? (
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                Student Email Address *
+              </label>
+              <div className="relative">
+                <Mail className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
+                <input
+                  type="email"
+                  placeholder="student@college.edu"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                  className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-white/5 border border-white/10 text-white text-xs placeholder:text-slate-500 focus:outline-none focus:border-indigo-400"
+                />
+              </div>
             </div>
-          </div>
+          ) : (
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-slate-300">
+                  Student Username *
+                </label>
+                <span className="text-[10px] text-indigo-400 font-mono font-bold">Case-Sensitive</span>
+              </div>
+              <div className="relative">
+                <AtSign className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder={isSignUp ? "e.g. Aarif_99 or _developer" : "Username or legacy email"}
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  required
+                  className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-white/5 border border-white/10 text-white text-xs placeholder:text-slate-500 focus:outline-none focus:border-indigo-400 font-mono"
+                />
+              </div>
+
+              {/* Live Username Requirement Checklist during Sign Up */}
+              {isSignUp && (() => {
+                const uVal = validateUsername(username);
+                return (
+                  <div className="mt-2.5 p-3 rounded-xl bg-white/5 border border-white/10 space-y-1.5">
+                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                      Username Rules (Case-Sensitive)
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+                      <div className={`flex items-center gap-1.5 transition-colors ${uVal.checks.length ? 'text-emerald-400 font-semibold' : 'text-slate-400'}`}>
+                        <span className="w-3.5 h-3.5 flex items-center justify-center rounded-full text-[9px] border border-current">
+                          {uVal.checks.length ? '✓' : '•'}
+                        </span>
+                        <span>6 to 25 Characters</span>
+                      </div>
+                      <div className={`flex items-center gap-1.5 transition-colors ${uVal.checks.firstChar ? 'text-emerald-400 font-semibold' : 'text-slate-400'}`}>
+                        <span className="w-3.5 h-3.5 flex items-center justify-center rounded-full text-[9px] border border-current">
+                          {uVal.checks.firstChar ? '✓' : '•'}
+                        </span>
+                        <span>Starts with letter or _</span>
+                      </div>
+                      <div className={`flex items-center gap-1.5 transition-colors ${uVal.checks.allowedChars ? 'text-emerald-400 font-semibold' : 'text-slate-400'}`}>
+                        <span className="w-3.5 h-3.5 flex items-center justify-center rounded-full text-[9px] border border-current">
+                          {uVal.checks.allowedChars ? '✓' : '•'}
+                        </span>
+                        <span>Only a-z, A-Z, 0-9, _, -, ., ^</span>
+                      </div>
+                      <div className={`flex items-center gap-1.5 transition-colors ${uVal.checks.noSpaces && uVal.checks.noHash ? 'text-emerald-400 font-semibold' : 'text-slate-400'}`}>
+                        <span className="w-3.5 h-3.5 flex items-center justify-center rounded-full text-[9px] border border-current">
+                          {uVal.checks.noSpaces && uVal.checks.noHash ? '✓' : '•'}
+                        </span>
+                        <span>No spaces or '#' symbol</span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
 
           {/* Password */}
           <div>
@@ -1452,12 +1536,12 @@ export function AuthScreen({ onAuthenticated, sessionExpiredNotice }: AuthScreen
                     <ShieldCheck className="w-3.5 h-3.5 text-indigo-400" />
                     Quick Switch PIN (Optional)
                   </label>
-                  <span className="text-[10px] text-slate-400">4-6 digits</span>
+                  <span className="text-[10px] text-slate-400">6 digits</span>
                 </div>
                 <input
                   type="password"
                   maxLength={6}
-                  placeholder="Set 4-digit PIN for rapid user switching"
+                  placeholder="Set 6-digit PIN for rapid user switching"
                   value={pin}
                   onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
                   className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white font-mono tracking-widest text-center text-xs focus:outline-none focus:border-indigo-400 placeholder:text-slate-500 placeholder:tracking-normal"
