@@ -28,7 +28,7 @@ export function isBrowser(): boolean {
 }
 
 export function getAppVersion(): string {
-  return '2.1.0';
+  return '3.0.0';
 }
 
 export function getPlatformCapabilities(): PlatformCapabilities {

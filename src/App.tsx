@@ -1368,7 +1368,7 @@ export function App() {
         style={{ borderColor: currentTheme.cardBorder, color: currentTheme.textSecondary }}
       >
         <p className="font-medium">
-          AcademiaSync v2.1.0 • Connected to Local SQLite Database • Student: {currentUser.name} ({currentUser.collegeName})
+          AcademiaSync v3.0.0 • Connected to Local SQLite Database • Student: {currentUser.name} ({currentUser.collegeName})
         </p>
       </footer>
 
