@@ -48,8 +48,10 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     full_name TEXT NOT NULL,
-    email TEXT UNIQUE NOT NULL,
-    password_hash TEXT NOT NULL,
+    email TEXT,
+    username TEXT,
+    pin TEXT,
+    password_hash TEXT,
     country TEXT,
     college_name TEXT,
     branch TEXT,
@@ -63,6 +65,8 @@ db.exec(`
     theme_preference TEXT DEFAULT 'dark-slate',
     created_at TEXT DEFAULT (datetime('now'))
   );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email) WHERE email IS NOT NULL;
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL;
 
   CREATE TABLE IF NOT EXISTS courses (
     id TEXT PRIMARY KEY,
@@ -251,6 +255,15 @@ db.exec(`
     target_cgpa REAL DEFAULT 8.5,
     updated_at TEXT DEFAULT (datetime('now'))
   );
+
+  CREATE TABLE IF NOT EXISTS calendar_tokens (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token TEXT UNIQUE NOT NULL,
+    created_at TEXT DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_calendar_tokens_user ON calendar_tokens(user_id);
+  CREATE INDEX IF NOT EXISTS idx_calendar_tokens_token ON calendar_tokens(token);
 `);
 
 // Safe Schema Column Migrations
@@ -289,22 +302,152 @@ ensureColumn('time_slots', 'batch', 'TEXT');
 ensureColumn('time_slots', 'duration_multiplier', 'INTEGER DEFAULT 1');
 ensureColumn('tasks', 'semester_number', 'INTEGER DEFAULT 1');
 ensureColumn('tasks', 'submission_url', 'TEXT');
+ensureColumn('tasks', 'ca_component_id', 'TEXT');
+ensureColumn('tasks', 'score_obtained', 'REAL');
+ensureColumn('tasks', 'max_score', 'REAL');
 ensureColumn('attendance_records', 'semester_number', 'INTEGER DEFAULT 1');
 ensureColumn('attendance_records', 'document_ref', 'TEXT');
 ensureColumn('attendance_records', 'periods_count', 'INTEGER DEFAULT 1');
 ensureColumn('exams', 'seat_number', 'TEXT');
+ensureColumn('exams', 'allowed_materials', 'TEXT');
 ensureColumn('exams', 'session', "TEXT DEFAULT 'morning'");
 ensureColumn('exams', 'is_result_awaiting', 'INTEGER DEFAULT 0');
 ensureColumn('courses', 'bonus_classes', 'INTEGER DEFAULT 0');
 ensureColumn('courses', 'bonus_percentage', 'REAL DEFAULT 0');
 ensureColumn('courses', 'bonus_reason', 'TEXT');
-ensureColumn('users', 'username', 'TEXT UNIQUE');
+ensureColumn('users', 'username', 'TEXT');
 ensureColumn('users', 'pin', 'TEXT');
+try {
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL;');
+} catch {}
 ensureColumn('users', 'require_pin_on_switch', 'INTEGER DEFAULT 0');
 ensureColumn('users', 'target_cgpa', 'REAL DEFAULT 8.5');
 ensureColumn('users', 'grading_scale', "TEXT DEFAULT '10-point'");
 
-console.log('✅ SQLite relational schema, multi-semester tables, exams, holidays & migrations verified.');
+console.log('✅ SQLite relational schema, multi-semester tables, exams, calendar tokens & migrations verified.');
+
+function buildCalendarFeedICS(user, slots, courses, exams, tasks) {
+  const courseMap = new Map((courses || []).map(c => [c.id, c]));
+  const pad = (n) => (n < 10 ? '0' + n : '' + n);
+
+  const dayToICalDay = {
+    Monday: 'MO',
+    Tuesday: 'TU',
+    Wednesday: 'WE',
+    Thursday: 'TH',
+    Friday: 'FR',
+    Saturday: 'SA',
+    Sunday: 'SU',
+  };
+
+  const getNextDateForDay = (dayName) => {
+    const dayMap = { Sunday: 0, Monday: 1, Tuesday: 2, Wednesday: 3, Thursday: 4, Friday: 5, Saturday: 6 };
+    const targetDay = dayMap[dayName] ?? 1;
+    const now = new Date();
+    const currentDay = now.getDay();
+    let distance = targetDay - currentDay;
+    if (distance < 0) distance += 7;
+    const targetDate = new Date(now);
+    targetDate.setDate(now.getDate() + distance);
+    return targetDate;
+  };
+
+  const formatICSDate = (date, timeStr) => {
+    const [hours, minutes] = (timeStr || '09:00').split(':').map(Number);
+    const d = new Date(date);
+    d.setHours(hours || 0, minutes || 0, 0, 0);
+    return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
+  };
+
+  const untilDate = new Date(Date.now() + 16 * 7 * 24 * 60 * 60 * 1000);
+  const untilStr = `${untilDate.getUTCFullYear()}${pad(untilDate.getUTCMonth() + 1)}${pad(untilDate.getUTCDate())}T235959Z`;
+
+  const ics = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//AcademiaSync//Academic Schedule Feed//EN',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    `X-WR-CALNAME:${(user.name || 'Student')}'s AcademiaSync Schedule`,
+  ];
+
+  (slots || []).forEach(slot => {
+    const course = courseMap.get(slot.course_id);
+    if (!course) return;
+    const baseDate = getNextDateForDay(slot.day_of_week);
+    const dtStart = formatICSDate(baseDate, slot.start_time);
+    const dtEnd = formatICSDate(baseDate, slot.end_time);
+    const icalDay = dayToICalDay[slot.day_of_week] || 'MO';
+
+    ics.push('BEGIN:VEVENT');
+    ics.push(`UID:slot-${slot.id}@academiasync.local`);
+    ics.push(`DTSTAMP:${formatICSDate(new Date(), '00:00')}`);
+    ics.push(`DTSTART:${dtStart}`);
+    ics.push(`DTEND:${dtEnd}`);
+    ics.push(`RRULE:FREQ=WEEKLY;BYDAY=${icalDay};UNTIL=${untilStr}`);
+    ics.push(`SUMMARY:${course.code}: ${course.name} (${slot.slot_type || 'Lecture'})`);
+    ics.push(`LOCATION:${slot.room || course.cabin_room || 'Campus Classroom'}`);
+    ics.push(`DESCRIPTION:Professor: ${course.professor || 'N/A'}\\nNotes: ${slot.notes || 'None'}`);
+    ics.push('END:VEVENT');
+  });
+
+  (exams || []).forEach(exam => {
+    const course = courseMap.get(exam.course_id);
+    const startTime = exam.start_time || '09:00';
+    const endTime = exam.end_time || '12:00';
+    const [y, m, d] = (exam.exam_date || '2026-01-01').split('-').map(Number);
+    const [sh, sm] = startTime.split(':').map(Number);
+    const [eh, em] = endTime.split(':').map(Number);
+
+    const dtStart = `${y}${pad(m)}${pad(d)}T${pad(sh)}${pad(sm)}00`;
+    const dtEnd = `${y}${pad(m)}${pad(d)}T${pad(eh)}${pad(em)}00`;
+
+    let allowedMat = '';
+    try {
+      if (exam.allowed_materials) {
+        const parsed = JSON.parse(exam.allowed_materials);
+        if (Array.isArray(parsed) && parsed.length > 0) allowedMat = parsed.join(', ');
+      }
+    } catch {}
+
+    ics.push('BEGIN:VEVENT');
+    ics.push(`UID:exam-${exam.id}@academiasync.local`);
+    ics.push(`DTSTAMP:${dtStart}Z`);
+    ics.push(`DTSTART:${dtStart}`);
+    ics.push(`DTEND:${dtEnd}`);
+    ics.push(`SUMMARY:[EXAM] ${exam.title}${course ? ` (${course.code})` : ''}`);
+    ics.push(`DESCRIPTION:Type: ${exam.exam_category || 'Exam'} | Seat: ${exam.seat_number || 'TBA'}${allowedMat ? `\\nMaterials: ${allowedMat}` : ''}`);
+    if (exam.room_or_lab) ics.push(`LOCATION:${exam.room_or_lab}`);
+
+    ics.push('BEGIN:VALARM');
+    ics.push('ACTION:DISPLAY');
+    ics.push(`DESCRIPTION:Upcoming Exam Tomorrow: ${exam.title}`);
+    ics.push('TRIGGER:-P1D');
+    ics.push('END:VALARM');
+
+    ics.push('END:VEVENT');
+  });
+
+  (tasks || []).forEach(task => {
+    if (!task.due_date) return;
+    const course = courseMap.get(task.course_id);
+    const [y, m, d] = task.due_date.split('-').map(Number);
+    const [hh, mm] = (task.due_time || '23:59').split(':').map(Number);
+    const dtString = `${y}${pad(m)}${pad(d)}T${pad(hh)}${pad(mm)}00`;
+
+    ics.push('BEGIN:VEVENT');
+    ics.push(`UID:task-${task.id}@academiasync.local`);
+    ics.push(`DTSTAMP:${dtString}Z`);
+    ics.push(`DTSTART:${dtString}`);
+    ics.push(`DTEND:${dtString}`);
+    ics.push(`SUMMARY:[TASK] ${task.title}${course ? ` (${course.code})` : ''}`);
+    ics.push(`DESCRIPTION:Priority: ${task.priority || 'medium'}\\nStatus: ${task.status || 'todo'}`);
+    ics.push('END:VEVENT');
+  });
+
+  ics.push('END:VCALENDAR');
+  return ics.join('\r\n');
+}
 
 // ----------------------------------------------------------------------------
 // MIDDLEWARES & AUTHENTICATION
@@ -407,7 +550,9 @@ function fetchFullStudentData(userId, defaultTheme = 'dark-slate') {
   const tasksRaw = db.prepare(`
     SELECT id, course_id as courseId, title, description,
            due_date as dueDate, due_time as dueTime, priority, status,
-           category, submission_url as submissionUrl, created_at as createdAt,
+           category, submission_url as submissionUrl,
+           ca_component_id as caComponentId, score_obtained as scoreObtained, max_score as maxScore,
+           created_at as createdAt,
            COALESCE(semester_number, 1) as semesterNumber
     FROM tasks
     WHERE user_id = ?
@@ -481,6 +626,7 @@ function fetchFullStudentData(userId, defaultTheme = 'dark-slate') {
            exam_category as examCategory, exam_type as examType,
            exam_date as examDate, start_time as startTime, end_time as endTime,
            room_or_lab as roomOrLab, seat_number as seatNumber,
+           allowed_materials as allowedMaterialsRaw,
            COALESCE(session, 'morning') as session,
            max_marks as maxMarks,
            marks_obtained as marksObtained,
@@ -501,8 +647,16 @@ function fetchFullStudentData(userId, defaultTheme = 'dark-slate') {
         syllabusUnits = [];
       }
     }
-    const { syllabusUnitsRaw, isResultAwaiting, ...rest } = ex;
-    return { ...rest, isResultAwaiting: Boolean(isResultAwaiting), syllabusUnits };
+    let allowedMaterials = [];
+    if (ex.allowedMaterialsRaw) {
+      try {
+        allowedMaterials = JSON.parse(ex.allowedMaterialsRaw);
+      } catch {
+        allowedMaterials = [];
+      }
+    }
+    const { syllabusUnitsRaw, allowedMaterialsRaw, isResultAwaiting, ...rest } = ex;
+    return { ...rest, isResultAwaiting: Boolean(isResultAwaiting), syllabusUnits, allowedMaterials };
   });
 
   const holidays = db.prepare(`
@@ -1793,7 +1947,7 @@ app.delete('/api/slots/:id', requireAuth, (req, res) => {
 // Add Task (Atomic Transaction)
 app.post('/api/tasks', requireAuth, (req, res) => {
   try {
-    const { userId, courseId, title, description, dueDate, dueTime, priority, status, category, submissionUrl, subtasks, semesterNumber } = req.body;
+    const { userId, courseId, title, description, dueDate, dueTime, priority, status, category, submissionUrl, caComponentId, scoreObtained, maxScore, subtasks, semesterNumber } = req.body;
     const effectiveUserId = req.user.id || userId;
     const userRow = db.prepare('SELECT active_semester_number FROM users WHERE id = ?').get(effectiveUserId);
     const semNumber = Number(semesterNumber) || userRow?.active_semester_number || 1;
@@ -1803,8 +1957,8 @@ app.post('/api/tasks', requireAuth, (req, res) => {
       db.prepare(`
         INSERT INTO tasks (
           id, user_id, course_id, title, description, due_date, due_time,
-          priority, status, category, submission_url, semester_number
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          priority, status, category, submission_url, ca_component_id, score_obtained, max_score, semester_number
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         taskId,
         effectiveUserId,
@@ -1817,6 +1971,9 @@ app.post('/api/tasks', requireAuth, (req, res) => {
         status || 'todo',
         category || 'assignment',
         submissionUrl || null,
+        caComponentId || null,
+        scoreObtained !== undefined && scoreObtained !== '' ? Number(scoreObtained) : null,
+        maxScore !== undefined && maxScore !== '' ? Number(maxScore) : null,
         semNumber
       );
 
@@ -1841,7 +1998,9 @@ app.post('/api/tasks', requireAuth, (req, res) => {
     const createdTask = db.prepare(`
       SELECT id, course_id as courseId, title, description,
              due_date as dueDate, due_time as dueTime, priority, status,
-             category, submission_url as submissionUrl, created_at as createdAt,
+             category, submission_url as submissionUrl,
+             ca_component_id as caComponentId, score_obtained as scoreObtained, max_score as maxScore,
+             created_at as createdAt,
              COALESCE(semester_number, 1) as semesterNumber
       FROM tasks WHERE id = ?
     `).get(taskId);
@@ -1857,7 +2016,7 @@ app.post('/api/tasks', requireAuth, (req, res) => {
 app.put('/api/tasks/:id', requireAuth, (req, res) => {
   try {
     const { id } = req.params;
-    const { title, description, dueDate, dueTime, priority, status, category, submissionUrl, subtasks } = req.body;
+    const { title, description, dueDate, dueTime, priority, status, category, submissionUrl, caComponentId, scoreObtained, maxScore, subtasks } = req.body;
 
     const existing = db.prepare('SELECT * FROM tasks WHERE id = ? AND user_id = ?').get(id, req.user.id);
     if (!existing) {
@@ -1874,7 +2033,10 @@ app.put('/api/tasks/:id', requireAuth, (req, res) => {
             priority = COALESCE(?, priority),
             status = COALESCE(?, status),
             category = COALESCE(?, category),
-            submission_url = ?
+            submission_url = ?,
+            ca_component_id = ?,
+            score_obtained = ?,
+            max_score = ?
         WHERE id = ? AND user_id = ?
       `).run(
         title || null,
@@ -1885,6 +2047,9 @@ app.put('/api/tasks/:id', requireAuth, (req, res) => {
         status || null,
         category || null,
         submissionUrl !== undefined ? submissionUrl : existing.submission_url,
+        caComponentId !== undefined ? caComponentId : existing.ca_component_id,
+        scoreObtained !== undefined && scoreObtained !== '' ? Number(scoreObtained) : null,
+        maxScore !== undefined && maxScore !== '' ? Number(maxScore) : null,
         id,
         req.user.id
       );
@@ -1908,7 +2073,9 @@ app.put('/api/tasks/:id', requireAuth, (req, res) => {
     const updatedTask = db.prepare(`
       SELECT id, course_id as courseId, title, description,
              due_date as dueDate, due_time as dueTime, priority, status,
-             category, submission_url as submissionUrl, created_at as createdAt,
+             category, submission_url as submissionUrl,
+             ca_component_id as caComponentId, score_obtained as scoreObtained, max_score as maxScore,
+             created_at as createdAt,
              COALESCE(semester_number, 1) as semesterNumber
       FROM tasks WHERE id = ?
     `).get(id);
@@ -2161,8 +2328,11 @@ app.post('/api/exams', requireAuth, (req, res) => {
       courseId,
       title,
       examCategory,
+      category,
       examType,
+      type,
       examDate,
+      date,
       startTime,
       endTime,
       roomOrLab,
@@ -2172,6 +2342,7 @@ app.post('/api/exams', requireAuth, (req, res) => {
       marksObtained,
       isResultAwaiting,
       syllabusUnits,
+      allowedMaterials,
       semesterNumber,
       notes,
     } = req.body;
@@ -2181,23 +2352,27 @@ app.post('/api/exams', requireAuth, (req, res) => {
     const semNumber = Number(semesterNumber) || userRow?.active_semester_number || 1;
     const examId = crypto.randomUUID();
 
+    const finalCategory = examCategory || category || 'mtt';
+    const finalType = examType || type || 'theory';
+    const finalDate = examDate || date;
     const syllabusJson = Array.isArray(syllabusUnits) ? JSON.stringify(syllabusUnits) : null;
+    const allowedJson = Array.isArray(allowedMaterials) ? JSON.stringify(allowedMaterials) : null;
     const awaitingFlag = isResultAwaiting ? 1 : 0;
 
     db.prepare(`
       INSERT INTO exams (
         id, user_id, course_id, title, exam_category, exam_type, exam_date,
         start_time, end_time, room_or_lab, seat_number, session, max_marks, marks_obtained,
-        is_result_awaiting, syllabus_units, semester_number, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        is_result_awaiting, syllabus_units, allowed_materials, semester_number, notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       examId,
       effectiveUserId,
       courseId || null,
       title.trim(),
-      examCategory || 'mtt',
-      examType || 'theory',
-      examDate,
+      finalCategory,
+      finalType,
+      finalDate,
       startTime || null,
       endTime || null,
       roomOrLab || null,
@@ -2207,6 +2382,7 @@ app.post('/api/exams', requireAuth, (req, res) => {
       !awaitingFlag && marksObtained !== undefined && marksObtained !== '' ? Number(marksObtained) : null,
       awaitingFlag,
       syllabusJson,
+      allowedJson,
       semNumber,
       notes || null
     );
@@ -2221,6 +2397,7 @@ app.post('/api/exams', requireAuth, (req, res) => {
              marks_obtained as marksObtained,
              COALESCE(is_result_awaiting, 0) as isResultAwaiting,
              syllabus_units as syllabusUnitsRaw,
+             allowed_materials as allowedMaterialsRaw,
              COALESCE(semester_number, 1) as semesterNumber, notes, created_at as createdAt
       FROM exams WHERE id = ?
     `).get(examId);
@@ -2233,9 +2410,19 @@ app.post('/api/exams', requireAuth, (req, res) => {
         parsedUnits = [];
       }
     }
+    let parsedAllowed = [];
+    if (created.allowedMaterialsRaw) {
+      try {
+        parsedAllowed = JSON.parse(created.allowedMaterialsRaw);
+      } catch {
+        parsedAllowed = [];
+      }
+    }
     delete created.syllabusUnitsRaw;
+    delete created.allowedMaterialsRaw;
     created.isResultAwaiting = Boolean(created.isResultAwaiting);
     created.syllabusUnits = parsedUnits;
+    created.allowedMaterials = parsedAllowed;
 
     res.status(201).json(created);
   } catch (err) {
@@ -2262,6 +2449,7 @@ app.put('/api/exams/:id', requireAuth, (req, res) => {
       marksObtained,
       isResultAwaiting,
       syllabusUnits,
+      allowedMaterials,
       notes,
     } = req.body;
 
@@ -2273,6 +2461,10 @@ app.put('/api/exams/:id', requireAuth, (req, res) => {
     const syllabusJson = Array.isArray(syllabusUnits)
       ? JSON.stringify(syllabusUnits)
       : existing.syllabus_units;
+
+    const allowedJson = allowedMaterials !== undefined
+      ? (Array.isArray(allowedMaterials) ? JSON.stringify(allowedMaterials) : null)
+      : existing.allowed_materials;
 
     const awaitingFlag = isResultAwaiting !== undefined
       ? (isResultAwaiting ? 1 : 0)
@@ -2294,6 +2486,7 @@ app.put('/api/exams/:id', requireAuth, (req, res) => {
           marks_obtained = ?,
           is_result_awaiting = ?,
           syllabus_units = ?,
+          allowed_materials = ?,
           notes = ?
       WHERE id = ? AND user_id = ?
     `).run(
@@ -2311,6 +2504,7 @@ app.put('/api/exams/:id', requireAuth, (req, res) => {
       awaitingFlag ? null : (marksObtained !== undefined && marksObtained !== '' ? Number(marksObtained) : existing.marks_obtained),
       awaitingFlag,
       syllabusJson,
+      allowedJson,
       notes !== undefined ? notes : existing.notes,
       id,
       req.user.id
@@ -2326,6 +2520,7 @@ app.put('/api/exams/:id', requireAuth, (req, res) => {
              marks_obtained as marksObtained,
              COALESCE(is_result_awaiting, 0) as isResultAwaiting,
              syllabus_units as syllabusUnitsRaw,
+             allowed_materials as allowedMaterialsRaw,
              COALESCE(semester_number, 1) as semesterNumber, notes, created_at as createdAt
       FROM exams WHERE id = ?
     `).get(id);
@@ -2338,9 +2533,19 @@ app.put('/api/exams/:id', requireAuth, (req, res) => {
         parsedUnits = [];
       }
     }
+    let parsedAllowed = [];
+    if (updated.allowedMaterialsRaw) {
+      try {
+        parsedAllowed = JSON.parse(updated.allowedMaterialsRaw);
+      } catch {
+        parsedAllowed = [];
+      }
+    }
     delete updated.syllabusUnitsRaw;
+    delete updated.allowedMaterialsRaw;
     updated.isResultAwaiting = Boolean(updated.isResultAwaiting);
     updated.syllabusUnits = parsedUnits;
+    updated.allowedMaterials = parsedAllowed;
 
     res.json(updated);
   } catch (err) {
@@ -2356,6 +2561,73 @@ app.delete('/api/exams/:id', requireAuth, (req, res) => {
     res.json({ success: true, id });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// ----------------------------------------------------------------------------
+// CALENDAR SYNC & WEBCAL FEED ROUTES
+// ----------------------------------------------------------------------------
+
+// Get or Create User Calendar Sync Token
+app.post('/api/calendar/token', requireAuth, (req, res) => {
+  try {
+    const userId = req.user.id;
+    let row = db.prepare('SELECT token FROM calendar_tokens WHERE user_id = ?').get(userId);
+    if (!row) {
+      const token = crypto.randomBytes(20).toString('hex');
+      const id = crypto.randomUUID();
+      db.prepare('INSERT INTO calendar_tokens (id, user_id, token) VALUES (?, ?, ?)').run(id, userId, token);
+      row = { token };
+    }
+    res.json({ token: row.token });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Regenerate Calendar Sync Token
+app.post('/api/calendar/token/regenerate', requireAuth, (req, res) => {
+  try {
+    const userId = req.user.id;
+    const newToken = crypto.randomBytes(20).toString('hex');
+    const existing = db.prepare('SELECT id FROM calendar_tokens WHERE user_id = ?').get(userId);
+    if (existing) {
+      db.prepare('UPDATE calendar_tokens SET token = ? WHERE user_id = ?').run(newToken, userId);
+    } else {
+      db.prepare('INSERT INTO calendar_tokens (id, user_id, token) VALUES (?, ?, ?)').run(crypto.randomUUID(), userId, newToken);
+    }
+    res.json({ token: newToken });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Public WebCal / ICS Feed (No Authorization header required; token-authenticated)
+app.get('/api/calendar/feed/:token.ics', (req, res) => {
+  try {
+    const { token } = req.params;
+    const tokenRow = db.prepare('SELECT user_id FROM calendar_tokens WHERE token = ?').get(token);
+    if (!tokenRow) {
+      return res.status(404).send('Calendar subscription feed not found or expired.');
+    }
+    const userId = tokenRow.user_id;
+    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+    if (!user) {
+      return res.status(404).send('User not found.');
+    }
+
+    const courses = db.prepare('SELECT * FROM courses WHERE user_id = ?').all(userId);
+    const slots = db.prepare('SELECT * FROM time_slots WHERE user_id = ?').all(userId);
+    const exams = db.prepare('SELECT * FROM exams WHERE user_id = ?').all(userId);
+    const tasks = db.prepare('SELECT * FROM tasks WHERE user_id = ?').all(userId);
+
+    const icsContent = buildCalendarFeedICS(user, slots, courses, exams, tasks);
+
+    res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+    res.setHeader('Content-Disposition', `inline; filename="academic_schedule_${token.substring(0, 8)}.ics"`);
+    res.send(icsContent);
+  } catch (err) {
+    res.status(500).send('Error generating calendar feed: ' + err.message);
   }
 });
 

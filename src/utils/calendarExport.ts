@@ -185,12 +185,15 @@ export function generateExamsICS(exams: Exam[], courses: Course[]): string {
     const dtStart = `${y}${pad(m)}${pad(d)}T${pad(sh)}${pad(sm)}00`;
     const dtEnd = `${y}${pad(m)}${pad(d)}T${pad(eh)}${pad(em)}00`;
 
-    const unitsSummary = (exam.syllabusUnits || []).map((u) => `- ${u.title}`).join('\\n');
+    const materials = exam.allowedMaterials && exam.allowedMaterials.length > 0
+      ? `Admitted Materials: ${exam.allowedMaterials.join(', ')}`
+      : '';
     const descParts = [
       `Category: ${exam.examCategory.toUpperCase()} (${exam.examType.toUpperCase()})`,
       course ? `Course: ${course.name} (${course.code})` : '',
+      exam.seatNumber ? `Seat/Desk: ${exam.seatNumber}` : '',
       exam.maxMarks ? `Max Marks: ${exam.maxMarks}` : '',
-      unitsSummary ? `Syllabus Units:\\n${unitsSummary}` : '',
+      materials,
       exam.notes ? `Notes: ${exam.notes}` : '',
     ].filter(Boolean);
 
@@ -199,7 +202,7 @@ export function generateExamsICS(exams: Exam[], courses: Course[]): string {
     ics.push(`DTSTAMP:${dtStart}Z`);
     ics.push(`DTSTART:${dtStart}`);
     ics.push(`DTEND:${dtEnd}`);
-    ics.push(`SUMMARY:[${exam.examCategory.toUpperCase()}] ${exam.title}${course ? ` (${course.code})` : ''}`);
+    ics.push(`SUMMARY:[EXAM] ${exam.title}${course ? ` (${course.code})` : ''}`);
     ics.push(`DESCRIPTION:${descParts.join('\\n')}`);
     if (exam.roomOrLab) {
       ics.push(`LOCATION:${exam.roomOrLab}`);
@@ -224,4 +227,62 @@ export function generateExamsICS(exams: Exam[], courses: Course[]): string {
 
   ics.push('END:VCALENDAR');
   return ics.join('\r\n');
+}
+
+/**
+ * Combines Timetable Classes, University Examinations, and Academic Tasks into a single complete ICS feed
+ */
+export function generateComprehensiveICS(
+  slots: TimeSlot[],
+  courses: Course[],
+  exams: Exam[] = [],
+  tasks: Task[] = [],
+  semesterEndDate?: string
+): string {
+  const timetableICS = generateTimetableICS(slots, courses, semesterEndDate);
+  const examsICS = generateExamsICS(exams, courses);
+  const tasksICS = generateTasksICS(tasks, courses);
+
+  // Extract VEVENT blocks from each
+  const extractEvents = (icsStr: string): string[] => {
+    const lines = icsStr.split(/\r?\n/);
+    const events: string[] = [];
+    let currentEvent: string[] = [];
+    let inside = false;
+
+    for (const line of lines) {
+      if (line === 'BEGIN:VEVENT') {
+        inside = true;
+        currentEvent = [line];
+      } else if (line === 'END:VEVENT') {
+        if (inside) {
+          currentEvent.push(line);
+          events.push(currentEvent.join('\r\n'));
+          inside = false;
+        }
+      } else if (inside) {
+        currentEvent.push(line);
+      }
+    }
+    return events;
+  };
+
+  const allEvents = [
+    ...extractEvents(timetableICS),
+    ...extractEvents(examsICS),
+    ...extractEvents(tasksICS),
+  ];
+
+  const fullICS = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//AcademiaSync//Full Academic Schedule//EN',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    'X-WR-CALNAME:AcademiaSync Academic Schedule',
+    ...allEvents,
+    'END:VCALENDAR',
+  ];
+
+  return fullICS.join('\r\n');
 }
