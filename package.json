@@ -8,6 +8,7 @@
     "client": "vite",
     "dev": "concurrently -n \"BACKEND,CLIENT\" -c \"cyan,magenta\" \"node server.js\" \"vite\"",
     "build": "tsc -b && vite build",
+    "test": "node test-all-features.js",
     "start": "node server.js",
     "preview": "vite preview",
     "tauri": "tauri",
