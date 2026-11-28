@@ -14,7 +14,8 @@ import {
   MidSemCatchupData,
   CourseAssessmentScheme,
   AssessmentItem,
-  UserAttendancePolicy
+  UserAttendancePolicy,
+  LocalSnapshot
 } from '../types';
 import { getLocalDateString } from '../utils/timeUtils';
 import { isNativeApp } from './platform';
@@ -50,7 +51,11 @@ import {
   nativeDeleteAssessmentScheme,
   nativeSaveAssessmentItem,
   nativeDeleteAssessmentItem,
-  nativeSaveAttendancePolicy
+  nativeSaveAttendancePolicy,
+  nativeCreateSnapshot,
+  nativeGetSnapshots,
+  nativeRestoreSnapshot,
+  nativeDeleteSnapshot
 } from './nativeDb';
 
 const API_BASE = '/api';
@@ -1766,5 +1771,120 @@ export async function apiSaveAttendancePolicy(policy: UserAttendancePolicy): Pro
   }
 
   return policy;
+}
+
+// ----------------------------------------------------------------------------
+// CALENDAR SYNC & WEBCAL FEED TOKENS
+// ----------------------------------------------------------------------------
+
+export async function apiGetCalendarToken(userId: string): Promise<string> {
+  if (isNativeApp()) {
+    let token = localStorage.getItem(`as_cal_token_${userId}`);
+    if (!token) {
+      token = 'offline_' + Math.random().toString(36).substring(2, 12);
+      localStorage.setItem(`as_cal_token_${userId}`, token);
+    }
+    return token;
+  }
+  try {
+    const res = await fetch(`${API_BASE}/calendar/token`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      return data.token;
+    }
+  } catch (err) {
+    console.warn('Failed to fetch calendar token from server:', err);
+  }
+  return 'token_fallback';
+}
+
+export async function apiRegenerateCalendarToken(userId: string): Promise<string> {
+  if (isNativeApp()) {
+    const token = 'offline_' + Math.random().toString(36).substring(2, 12);
+    localStorage.setItem(`as_cal_token_${userId}`, token);
+    return token;
+  }
+  try {
+    const res = await fetch(`${API_BASE}/calendar/token/regenerate`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      return data.token;
+    }
+  } catch (err) {
+    console.warn('Failed to regenerate calendar token:', err);
+  }
+  return 'token_fallback';
+}
+
+// ----------------------------------------------------------------------------
+// LOCAL SNAPSHOT & AUTOMATED ROLLBACK
+// ----------------------------------------------------------------------------
+
+export async function apiGetSnapshots(userId: string): Promise<LocalSnapshot[]> {
+  if (isNativeApp()) {
+    return await nativeGetSnapshots(userId);
+  }
+  try {
+    const raw = localStorage.getItem(`as_snapshots_${userId}`);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function apiCreateSnapshot(userId: string, label: string, data?: StudentData): Promise<LocalSnapshot> {
+  if (isNativeApp()) {
+    return await nativeCreateSnapshot(userId, label, data);
+  }
+  const snapshotData = data || getLocalStudentData(userId);
+  const rawJson = JSON.stringify(snapshotData);
+  const now = new Date().toISOString();
+  const id = `snp_${Date.now()}`;
+  const snap: LocalSnapshot = {
+    id,
+    userId,
+    label,
+    createdAt: now,
+    dataSize: new Blob([rawJson]).size,
+    courseCount: snapshotData.courses.length,
+    slotCount: snapshotData.timeSlots.length,
+    taskCount: snapshotData.tasks.length,
+  };
+  try {
+    const current = await apiGetSnapshots(userId);
+    const updated = [snap, ...current].slice(0, 7);
+    localStorage.setItem(`as_snapshots_${userId}`, JSON.stringify(updated));
+    localStorage.setItem(`as_snap_data_${id}`, rawJson);
+  } catch {}
+  return snap;
+}
+
+export async function apiRestoreSnapshot(snapshotId: string, userId: string): Promise<StudentData> {
+  if (isNativeApp()) {
+    return await nativeRestoreSnapshot(snapshotId);
+  }
+  const raw = localStorage.getItem(`as_snap_data_${snapshotId}`);
+  if (!raw) throw new Error('Snapshot data not found in local browser storage.');
+  const data: StudentData = JSON.parse(raw);
+  saveLocalStudentData(userId, data);
+  return data;
+}
+
+export async function apiDeleteSnapshot(snapshotId: string, userId: string): Promise<void> {
+  if (isNativeApp()) {
+    return await nativeDeleteSnapshot(snapshotId);
+  }
+  try {
+    const current = await apiGetSnapshots(userId);
+    const updated = current.filter(s => s.id !== snapshotId);
+    localStorage.setItem(`as_snapshots_${userId}`, JSON.stringify(updated));
+    localStorage.removeItem(`as_snap_data_${snapshotId}`);
+  } catch {}
 }
 

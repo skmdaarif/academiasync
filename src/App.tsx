@@ -47,7 +47,8 @@ import {
   apiSaveAttendancePolicy,
   apiSaveAssessmentScheme,
   apiSaveAssessmentItem,
-  apiDeleteAssessmentItem
+  apiDeleteAssessmentItem,
+  apiCreateSnapshot
 } from './services/api';
 import { THEMES } from './styles/themes';
 import { AuthScreen } from './components/AuthScreen';
@@ -62,6 +63,7 @@ import { AcademicPerformanceHub } from './components/AcademicPerformanceHub';
 import { HolidayManagerModal } from './components/HolidayManagerModal';
 import { AddModal } from './components/AddModal';
 import { ExportModal } from './components/ExportModal';
+import { CalendarSyncModal } from './components/CalendarSyncModal';
 import { SettingsModal } from './components/SettingsModal';
 import { PdfImportModal } from './components/PdfImportModal';
 import { PromoteSemesterModal } from './components/PromoteSemesterModal';
@@ -101,6 +103,7 @@ export function App() {
   const [addModalType, setAddModalType] = useState<'slot' | 'task' | 'course' | 'exam' | null>(null);
   const [editingSlot, setEditingSlot] = useState<TimeSlot | null>(null);
   const [showExportModal, setShowExportModal] = useState(false);
+  const [showCalendarSyncModal, setShowCalendarSyncModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showAttendanceHistory, setShowAttendanceHistory] = useState(false);
   const [showPdfImportModal, setShowPdfImportModal] = useState(false);
@@ -175,6 +178,18 @@ export function App() {
         .catch((err) => console.error('Failed to load student data:', err));
     }
   }, [currentUser?.id]);
+
+  // Automated daily rolling snapshot capture
+  useEffect(() => {
+    if (!currentUser?.id || state.courses.length === 0) return;
+    const todayDate = new Date().toISOString().split('T')[0];
+    const lastAutoSnapKey = `as_autosnap_${currentUser.id}_${todayDate}`;
+    if (!localStorage.getItem(lastAutoSnapKey)) {
+      apiCreateSnapshot(currentUser.id, `Daily Auto-Snapshot (${todayDate})`, state)
+        .then(() => localStorage.setItem(lastAutoSnapKey, 'true'))
+        .catch((err) => console.warn('Daily auto-snapshot deferred:', err));
+    }
+  }, [currentUser?.id, state.courses.length]);
 
   // Automatic Inactivity Logout:
   // Active ONLY in web browser mode when staySignedIn is false.
@@ -1009,6 +1024,7 @@ export function App() {
               onMarkAttendance={handleMarkAttendance}
               onViewChange={handleViewChange}
               onOpenHolidays={() => setShowHolidayModal(true)}
+              onOpenAddTask={(courseId) => setAddModalType('task')}
               onOpenAddModal={(type) => {
           if (isViewingHistorical) {
             showToast(`Viewing historical archive (Semester ${currentViewSemesterNumber}). Switch to active semester in header to add entries.`, 'warning');
@@ -1215,12 +1231,14 @@ export function App() {
               </p>
             </div>
             <ExamCountdownHub
+              user={currentUser}
               state={viewState}
               onOpenAddModal={() => setAddModalType('task')}
               onUpdateTask={handleUpdateTask}
               onAddExam={handleAddExam}
               onUpdateExam={handleUpdateExam}
               onDeleteExam={handleDeleteExam}
+              onNavigateToGradeHub={(courseId) => handleViewChange('performance')}
             />
           </div>
         )}
@@ -1269,6 +1287,15 @@ export function App() {
           onClose={() => setShowExportModal(false)}
           onRestoreState={(restored) => setState(restored)}
           onOpenPdfImport={() => setShowPdfImportModal(true)}
+          onOpenCalendarSync={() => setShowCalendarSyncModal(true)}
+        />
+      )}
+
+      {showCalendarSyncModal && currentUser && (
+        <CalendarSyncModal
+          user={currentUser}
+          state={state}
+          onClose={() => setShowCalendarSyncModal(false)}
         />
       )}
 

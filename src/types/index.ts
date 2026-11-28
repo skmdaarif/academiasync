@@ -101,7 +101,7 @@ export interface TimeSlot {
 }
 
 export type TaskPriority = 'low' | 'medium' | 'high' | 'urgent';
-export type TaskStatus = 'todo' | 'in-progress' | 'completed';
+export type TaskStatus = 'todo' | 'in-progress' | 'submitted' | 'graded' | 'completed';
 export type TaskCategory = 'assignment' | 'exam' | 'project' | 'quiz' | 'reading' | 'personal';
 
 export interface SubTask {
@@ -123,6 +123,9 @@ export interface Task {
   category: TaskCategory;
   submissionUrl?: string; // Link to LMS portal (Google Classroom, Canvas, Moodle, Teams)
   subtasks?: SubTask[];
+  caComponentId?: string; // Link to Continuous Assessment component in Grade Hub
+  scoreObtained?: number; // Score obtained (e.g. 18.5)
+  maxScore?: number;      // Maximum possible score (e.g. 20)
   semesterNumber?: number;
   createdAt?: string;
 }
@@ -168,10 +171,22 @@ export interface Exam {
   marksObtained?: number;
   isResultAwaiting?: boolean; // Exam conducted, paper submitted, but marks pending declaration
   resultStatus?: 'declared' | 'awaiting' | 'upcoming';
+  allowedMaterials?: string[]; // e.g. ["Scientific Calculator", "Student ID Card", "Blue Pen", "Lab Coat"]
   syllabusUnits?: SyllabusUnit[];
   semesterNumber?: number;
   notes?: string;
   createdAt?: string;
+}
+
+export interface LocalSnapshot {
+  id: string;
+  userId: string;
+  label: string;
+  createdAt: string;
+  dataSize?: number;
+  courseCount?: number;
+  slotCount?: number;
+  taskCount?: number;
 }
 
 export interface AcademicHoliday {

@@ -14,7 +14,8 @@ import {
   MidSemCatchupData,
   CourseAssessmentScheme,
   AssessmentItem,
-  UserAttendancePolicy
+  UserAttendancePolicy,
+  LocalSnapshot
 } from '../types';
 
 let dbInstance: any = null;
@@ -312,6 +313,26 @@ export async function getNativeDb() {
       try { await db.execute('ALTER TABLE users ADD COLUMN target_cgpa REAL DEFAULT 8.5;'); } catch {}
       try { await db.execute("ALTER TABLE users ADD COLUMN grading_scale TEXT DEFAULT '10-point';"); } catch {}
       try { await db.execute('ALTER TABLE users ADD COLUMN username TEXT UNIQUE;'); } catch {}
+      try { await db.execute('ALTER TABLE exams ADD COLUMN allowed_materials TEXT;'); } catch {}
+      try { await db.execute('ALTER TABLE tasks ADD COLUMN ca_component_id TEXT;'); } catch {}
+      try { await db.execute('ALTER TABLE tasks ADD COLUMN score_obtained REAL;'); } catch {}
+      try { await db.execute('ALTER TABLE tasks ADD COLUMN max_score REAL;'); } catch {}
+
+      // 14. Local Snapshots Table
+      await db.execute(`
+        CREATE TABLE IF NOT EXISTS local_snapshots (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          label TEXT NOT NULL,
+          snapshot_json TEXT NOT NULL,
+          data_size INTEGER DEFAULT 0,
+          course_count INTEGER DEFAULT 0,
+          slot_count INTEGER DEFAULT 0,
+          task_count INTEGER DEFAULT 0,
+          created_at TEXT DEFAULT (datetime('now'))
+        );
+      `);
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_snapshots_user ON local_snapshots(user_id);');
 
       dbInstance = db;
       return db;
@@ -478,7 +499,9 @@ export async function nativeFetchStudentData(userId: string): Promise<StudentDat
   const tasksRaw = await db.select(`
     SELECT id, course_id as courseId, title, description,
            due_date as dueDate, due_time as dueTime, priority, status,
-           category, submission_url as submissionUrl, created_at as createdAt,
+           category, submission_url as submissionUrl,
+           ca_component_id as caComponentId, score_obtained as scoreObtained, max_score as maxScore,
+           created_at as createdAt,
            COALESCE(semester_number, 1) as semesterNumber
     FROM tasks
     WHERE user_id = $1
@@ -532,6 +555,7 @@ export async function nativeFetchStudentData(userId: string): Promise<StudentDat
            exam_category as examCategory, exam_type as examType,
            exam_date as examDate, start_time as startTime, end_time as endTime,
            room_or_lab as roomOrLab, seat_number as seatNumber,
+           allowed_materials as allowedMaterialsRaw,
            COALESCE(session, 'morning') as session,
            max_marks as maxMarks, marks_obtained as marksObtained,
            is_result_awaiting as isResultAwaiting, syllabus_units as syllabusUnitsRaw,
@@ -548,10 +572,17 @@ export async function nativeFetchStudentData(userId: string): Promise<StudentDat
     } catch {
       units = [];
     }
+    let materials: string[] = [];
+    try {
+      if (ex.allowedMaterialsRaw) materials = JSON.parse(ex.allowedMaterialsRaw);
+    } catch {
+      materials = [];
+    }
     return {
       ...ex,
       isResultAwaiting: Boolean(ex.isResultAwaiting),
       syllabusUnits: units,
+      allowedMaterials: materials,
     };
   });
 
@@ -834,13 +865,16 @@ export async function nativeAddTask(task: Omit<Task, 'id' | 'createdAt'>): Promi
     await db.execute(`
       INSERT INTO tasks (
         id, user_id, course_id, title, description, due_date, due_time,
-        priority, status, category, submission_url, semester_number, created_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        priority, status, category, submission_url, ca_component_id, score_obtained, max_score, semester_number, created_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
     `, [
       id, task.userId, task.courseId || null, task.title, task.description || null,
       task.dueDate, task.dueTime || '23:59', task.priority || 'medium',
       task.status || 'todo', task.category || 'assignment',
-      task.submissionUrl || null, task.semesterNumber || 1, now
+      task.submissionUrl || null, task.caComponentId || null,
+      task.scoreObtained !== undefined ? Number(task.scoreObtained) : null,
+      task.maxScore !== undefined ? Number(task.maxScore) : null,
+      task.semesterNumber || 1, now
     ]);
 
     if (task.subtasks && task.subtasks.length > 0) {
@@ -863,13 +897,16 @@ export async function nativeUpdateTask(task: Task): Promise<Task> {
       UPDATE tasks SET
         course_id = $1, title = $2, description = $3, due_date = $4,
         due_time = $5, priority = $6, status = $7, category = $8,
-        submission_url = $9, semester_number = $10
-      WHERE id = $11
+        submission_url = $9, ca_component_id = $10, score_obtained = $11, max_score = $12, semester_number = $13
+      WHERE id = $14
     `, [
       task.courseId || null, task.title, task.description || null,
       task.dueDate, task.dueTime || '23:59', task.priority || 'medium',
       task.status || 'todo', task.category || 'assignment',
-      task.submissionUrl || null, task.semesterNumber || 1, task.id
+      task.submissionUrl || null, task.caComponentId || null,
+      task.scoreObtained !== undefined ? Number(task.scoreObtained) : null,
+      task.maxScore !== undefined ? Number(task.maxScore) : null,
+      task.semesterNumber || 1, task.id
     ]);
 
     if (task.subtasks) {
@@ -1019,14 +1056,16 @@ export async function nativeAddExam(exam: Omit<Exam, 'id' | 'createdAt'>): Promi
     await db.execute(`
       INSERT INTO exams (
         id, user_id, course_id, title, exam_category, exam_type, exam_date,
-        start_time, end_time, room_or_lab, seat_number, session, max_marks,
+        start_time, end_time, room_or_lab, seat_number, allowed_materials, session, max_marks,
         marks_obtained, is_result_awaiting, syllabus_units, semester_number,
         notes, created_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
     `, [
       id, exam.userId, exam.courseId || null, exam.title, exam.examCategory,
       exam.examType, exam.examDate, exam.startTime || null, exam.endTime || null,
-      exam.roomOrLab || null, exam.seatNumber || null, exam.session || 'morning',
+      exam.roomOrLab || null, exam.seatNumber || null,
+      exam.allowedMaterials ? JSON.stringify(exam.allowedMaterials) : null,
+      exam.session || 'morning',
       exam.maxMarks ?? 100, exam.marksObtained ?? null, exam.isResultAwaiting ? 1 : 0,
       exam.syllabusUnits ? JSON.stringify(exam.syllabusUnits) : null,
       exam.semesterNumber || 1, exam.notes || null, now
@@ -1042,14 +1081,16 @@ export async function nativeUpdateExam(exam: Exam): Promise<Exam> {
       UPDATE exams SET
         course_id = $1, title = $2, exam_category = $3, exam_type = $4,
         exam_date = $5, start_time = $6, end_time = $7, room_or_lab = $8,
-        seat_number = $9, session = $10, max_marks = $11, marks_obtained = $12,
-        is_result_awaiting = $13, syllabus_units = $14, semester_number = $15,
-        notes = $16
-      WHERE id = $17
+        seat_number = $9, allowed_materials = $10, session = $11, max_marks = $12, marks_obtained = $13,
+        is_result_awaiting = $14, syllabus_units = $15, semester_number = $16,
+        notes = $17
+      WHERE id = $18
     `, [
       exam.courseId || null, exam.title, exam.examCategory, exam.examType,
       exam.examDate, exam.startTime || null, exam.endTime || null,
-      exam.roomOrLab || null, exam.seatNumber || null, exam.session || 'morning',
+      exam.roomOrLab || null, exam.seatNumber || null,
+      exam.allowedMaterials ? JSON.stringify(exam.allowedMaterials) : null,
+      exam.session || 'morning',
       exam.maxMarks ?? 100, exam.marksObtained ?? null, exam.isResultAwaiting ? 1 : 0,
       exam.syllabusUnits ? JSON.stringify(exam.syllabusUnits) : null,
       exam.semesterNumber || 1, exam.notes || null, exam.id
@@ -1535,4 +1576,135 @@ export async function nativeSaveAttendancePolicy(policy: UserAttendancePolicy): 
   `, [policy.targetCgpa ?? 8.5, policy.gradingScale || '10-point', policy.userId]);
 
   return policy;
+}
+
+export async function nativeRestoreStudentData(userId: string, data: StudentData): Promise<void> {
+  const db = await getNativeDb();
+  if (!db) return;
+  await nativeWipeData(userId);
+  for (const c of data.courses || []) {
+    await nativeAddCourse({ ...c, userId });
+  }
+  for (const s of data.timeSlots || []) {
+    await nativeAddTimeSlot({ ...s, userId });
+  }
+  for (const t of data.tasks || []) {
+    await nativeAddTask({ ...t, userId });
+  }
+  for (const e of data.exams || []) {
+    await nativeAddExam({ ...e, userId });
+  }
+}
+
+/**
+ * Local Snapshot & Automated Rollback Operations
+ */
+export async function nativeCreateSnapshot(
+  userId: string,
+  label: string,
+  data?: StudentData
+): Promise<LocalSnapshot> {
+  const db = await getNativeDb();
+  const snapshotData = data || (await nativeFetchStudentData(userId));
+  const rawJson = JSON.stringify(snapshotData);
+  const id = `snp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  const now = new Date().toISOString();
+  const dataSize = new Blob([rawJson]).size;
+  const courseCount = snapshotData.courses.length;
+  const slotCount = snapshotData.timeSlots.length;
+  const taskCount = snapshotData.tasks.length;
+
+  if (db) {
+    await db.execute(`
+      INSERT INTO local_snapshots (
+        id, user_id, label, snapshot_json, data_size, course_count, slot_count, task_count, created_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    `, [id, userId, label, rawJson, dataSize, courseCount, slotCount, taskCount, now]);
+
+    // Automatically prune old snapshots to keep the last 7
+    await nativePruneSnapshots(userId, 7);
+  }
+
+  return {
+    id,
+    userId,
+    label,
+    createdAt: now,
+    dataSize,
+    courseCount,
+    slotCount,
+    taskCount,
+  };
+}
+
+export async function nativeGetSnapshots(userId: string): Promise<LocalSnapshot[]> {
+  const db = await getNativeDb();
+  if (!db) return [];
+
+  try {
+    const rows = await db.select(`
+      SELECT id, user_id as userId, label, created_at as createdAt,
+             COALESCE(data_size, 0) as dataSize,
+             COALESCE(course_count, 0) as courseCount,
+             COALESCE(slot_count, 0) as slotCount,
+             COALESCE(task_count, 0) as taskCount
+      FROM local_snapshots
+      WHERE user_id = $1
+      ORDER BY created_at DESC
+    `, [userId]);
+
+    return rows as LocalSnapshot[];
+  } catch (err) {
+    console.error('Failed to get local snapshots:', err);
+    return [];
+  }
+}
+
+export async function nativeRestoreSnapshot(snapshotId: string): Promise<StudentData> {
+  const db = await getNativeDb();
+  if (!db) throw new Error('Native database not available.');
+
+  const rows = await db.select(`
+    SELECT user_id, snapshot_json FROM local_snapshots WHERE id = $1
+  `, [snapshotId]);
+
+  if ((rows as any[]).length === 0) {
+    throw new Error('Snapshot not found.');
+  }
+
+  const { user_id, snapshot_json } = (rows as any[])[0];
+  const parsedData: StudentData = JSON.parse(snapshot_json);
+
+  await nativeRestoreStudentData(user_id, parsedData);
+  return parsedData;
+}
+
+export async function nativeDeleteSnapshot(snapshotId: string): Promise<void> {
+  const db = await getNativeDb();
+  if (db) {
+    await db.execute('DELETE FROM local_snapshots WHERE id = $1', [snapshotId]);
+  }
+}
+
+export async function nativePruneSnapshots(userId: string, keepCount: number = 7): Promise<void> {
+  const db = await getNativeDb();
+  if (!db) return;
+
+  try {
+    const rows = await db.select(`
+      SELECT id FROM local_snapshots
+      WHERE user_id = $1
+      ORDER BY created_at DESC
+    `, [userId]);
+
+    const all = rows as { id: string }[];
+    if (all.length > keepCount) {
+      const toDelete = all.slice(keepCount);
+      for (const item of toDelete) {
+        await db.execute('DELETE FROM local_snapshots WHERE id = $1', [item.id]);
+      }
+    }
+  } catch (err) {
+    console.warn('Prune snapshots warning:', err);
+  }
 }
