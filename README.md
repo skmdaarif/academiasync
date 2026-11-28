@@ -1,6 +1,6 @@
-# 🎓 AcademiaSync (v2.1.0)
+# 🎓 AcademiaSync (v3.0.0)
 
-> **Complete University Timetable, Safe-Bunk Attendance Engine, Day Order Swaps & Academic Productivity Suite**
+> **Universal Academic Performance Hub, CGPA Optimization Engine, College Timetable & Attendance Suite**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 [![React](https://img.shields.io/badge/React-19.2-61DAFB?logo=react&logoColor=black)](https://react.dev)
@@ -14,9 +14,11 @@
 
 ## 📖 Overview
 
-**AcademiaSync** is a full-stack, local-first academic operating system engineered specifically for college and university students. It combines real-time class tracking, automated timetable PDF scanning, an intelligent attendance engine with **Safe Bunk Capacity** and **Shortage Recovery**, institutional **Day Order Swaps** (compensatory days), university **On-Duty (OD) / Excused credit policies**, assignment Kanban boards with LMS submission links, multi-semester transcript vaulting, and native calendar export (`.ics` / Google Calendar / Apple Calendar).
+**AcademiaSync** is a full-stack, local-first academic operating system engineered specifically for college and university students worldwide. It combines real-time lecture tracking, timetable PDF scanning, an intelligent attendance engine with **Safe Bunk Capacity** and **Shortage Recovery**, institutional **Day Order Swaps**, and a comprehensive **Academic Performance & CGPA Optimization Hub**.
 
-Running on a **zero-configuration embedded SQLite engine** (`better-sqlite3`), you can clone and run AcademiaSync on a personal laptop without setting up external database servers, containers, or third-party cloud accounts.
+With v3.0.0, AcademiaSync introduces a universal grade engine supporting both **10-point** and **4-point** grade scales, customizable Continuous Assessment (CA) rules (*Best N of M*, *Hybrid Conditional*), Theory vs. Practical exam splits for Mid-Terms (MTT) and End-Terms (ETT), a dynamic **Attendance Marks Ladder**, a **Reverse Target Calculator** ("What-If" score predictor), and **Mode-Specific Authentication** (case-sensitive usernames for offline desktop, email for web) protected by **6-Digit Security PINs**.
+
+Running on a **zero-configuration embedded SQLite engine** (`better-sqlite3` and native Tauri SQLite), you can clone and run AcademiaSync on a personal laptop without setting up external database servers or cloud accounts.
 
 ---
 
@@ -181,61 +183,68 @@ The application will be live at **`http://localhost:5001`**.
 
 ---
 
-## ✨ Key Features in v2.1.0
+## ✨ Key Features in v3.0.0
 
-### 1. 🔄 Day Order Swaps & Schedule Overrides
+### 1. 🎓 Universal Academic Performance & CGPA Optimization Hub
+- **Universal Grading Scales**: Complete support for both **10-point scale** (O, A+, A, B+, B, C, P, F) and **4-point scale** (A, A-, B+, B, B-, C+, C, D, F) with customizable threshold boundaries and target CGPA goals.
+- **Dynamic Continuous Assessment (CA) Engine**:
+  - **All Mandatory**: All assignments/quizzes count towards internal marks.
+  - **Best N of M**: Automatically drops lowest scores to maximize grade outcomes.
+  - **Hybrid Conditional**: Mark critical deliverables (e.g. *"Term Project"*) as non-droppable, with the Best N rule applied across the remaining CAs.
+- **Theory vs. Practical Splits**: Mid-Terms (MTT) and End-Terms (ETT) can be split into separate Theory and Practical components with independent dates, max marks, weightages, examination halls/labs, and seat numbers.
+- **Dynamic Attendance Marks Ladder**: Configures institutional attendance incentive marks (e.g., full marks for $\ge 90\%$, decrementing down to the debarment floor).
+- **Reverse Target Calculator ("What-If" Exam Predictor)**: Select any desired target grade (e.g. $A+$ or $O$) and let the system calculate the exact marks needed in final exams.
+- **CIE Passing Floor Guard**: Real-time internal eligibility monitoring with alert banners before final exams.
+
+### 2. 🪪 Mode-Specific Identity & 6-Digit PIN Security
+- **Offline Desktop Mode**: Authenticates exclusively via case-sensitive **Usernames** (`^[a-zA-Z_][a-zA-Z0-9_\.\^-]{5,24}$`). No email address required.
+- **Web Hosted Mode**: Retains standard email-based authentication.
+- **6-Digit Quick Switch Security PIN**: Rapid profile switching on shared library/lab computers protected by a 6-digit PIN keypad with auto-unlock.
+
+### 3. 🗓️ Timetable Examination & Seating Room Overlay
+- Visual timetable overlay banner directly on the Daily and Weekly schedule grids.
+- Displays confirmed examination dates, sessions, halls/labs, and assigned desk/seat numbers alongside regular lecture slots.
+
+### 4. 🔄 Day Order Swaps & Schedule Overrides
 - **Institutional Compensation Days**: Easily switch schedules when your college declares a weekend or holiday as a working day following another day's timetable (e.g. *"Running Tuesday's schedule on Saturday"*).
 - Configure overrides directly from the **Timetable Grid** using the **"Day Swap"** tool.
 - The **Live Lecture Hero** and **Daily Agenda** immediately adapt to the swapped day's classes while preserving the true calendar date.
 
-### 2. ⚪ 3-Way Class Marking & Zero-Penalty Logging
+### 5. ⚪ 3-Way Class Marking & Zero-Penalty Logging
 - Mark classes as **Present**, **Missed / Absent**, or **⚪ Not Conducted**.
 - **Not Conducted** handles sudden half-days, professor absences, strikes, or holidays—logging the event without reducing your safe bunk count or penalizing your percentage.
 
-### 3. ⚖️ Institutional OD / Excused Attendance Policies
+### 6. ⚖️ Institutional OD / Excused Attendance Policies
 Configure how your university handles On-Duty (OD) / Medical Leave in **Profile Settings**:
 - **Exemption Mode** (UGC Standard): Excused classes are omitted from total lectures held, preventing penalties.
 - **Full Credit Mode** (SRM / Manipal / Amity): Excused classes count as both held and attended, boosting attendance.
+- **Course-Level Attendance Bonus**: Award bonus classes ($+N$ classes) or percentage boosts ($+X\%$) for college fests or sports meets.
 
-### 4. 🧮 Interactive "What-If" Bunk Simulator
+### 7. 🧮 Interactive "What-If" Bunk Simulator
 - Built into each course card in the **Attendance Calculator**.
 - Drag the **What-If Slider** (0 to 10 future absences) to preview exact percentage drops and see the exact number of consecutive classes required to recover to your target.
 
-### 5. 🎯 Semester Start Date Calibration & Countdown
+### 8. 🎯 Semester Start Date Calibration & Countdown
 - Set your official semester start date during registration or in Settings.
 - If classes have not yet begun, the dashboard displays a live **`Classes Start in X Days`** countdown.
 
-### 6. 📝 Expanded Assessment Taxonomy
-- Schedule and track all university evaluation formats:
-  - **MTT** (Mid-Term Test)
-  - **ETT** (End-Term Theory)
-  - **CA** (Continuous Assessment / Internal Tests)
-  - **Quiz** (Surprise & Scheduled Quizzes)
-  - **Project** (Jury / Capstone Milestone)
-  - **Viva** (Oral / Practical Examination)
-  - **Backlog** (Re-sit / Improvement Exam)
-- Track syllabus unit completion, exam rooms, seat numbers, and sessions (Morning / Evening).
-
-### 7. 🔗 Direct LMS Submission Shortcuts
+### 9. 🔗 Direct LMS Submission Shortcuts
 - Attach assignment submission portal links (Moodle, Blackboard, Google Classroom, Canvas, or Google Drive) directly to tasks.
 - Launch your submission page in 1-click using the **`🔗 Submit on LMS`** button on task cards.
 
-### 8. 🏛️ Multi-Semester History & Academic Vault
+### 10. 🏛️ Multi-Semester History & Academic Vault
 - Complete multi-semester transcript preservation—previous semesters are never overwritten.
 - Store official marksheet PDF / Google Drive links for verified grade records.
 - Track lifetime degree metrics: **Cumulative GPA (CGPA)**, **Total Credits Earned**, and **Average Attendance**.
 
-### 9. 📑 1-Click Timetable PDF Scanner
+### 11. 📑 1-Click Timetable PDF Scanner
 - Upload your college schedule PDF (such as university ERP exports) to extract courses, faculty names, room numbers, and weekly slots in seconds using client-side `pdfjs-dist`.
-
-### 10. 🔒 10-Minute Campus Security Auto-Logout
-- Built-in inactivity watchdog protects your account if left unattended on public campus library or laboratory computers.
 
 ---
 
 ## 🖥️ Universal Desktop App (Tauri v2)
 
-AcademiaSync is also packaged as a native desktop application powered by [Tauri v2](https://v2.tauri.app):
+AcademiaSync is packaged as a high-performance native desktop application powered by [Tauri v2](https://v2.tauri.app):
 
 ```bash
 # Run the native desktop app in development
@@ -245,6 +254,7 @@ npm run desktop:dev
 npm run desktop:build
 ```
 - Consumes under 30MB of RAM.
+- Powered by a local embedded SQLite database (`data/academiasync.db`).
 - Integrated system tray icon and menu bar widget.
 - Native desktop notifications before upcoming lectures.
 
@@ -276,9 +286,9 @@ npm run desktop:build
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
-| `GET` | `/api/health` | SQLite database connection status & mode |
-| `POST` | `/api/auth/register` | Register student profile with start date and OD policy |
-| `POST` | `/api/auth/login` | Authenticate student and load credentials |
+| `GET` | `/api/health` | SQLite database connection status & version info |
+| `POST` | `/api/auth/register` | Register student profile (username for offline, email for web) |
+| `POST` | `/api/auth/login` | Authenticate student via username or email |
 | `GET` | `/api/data/:userId` | Retrieve complete student profile, schedule, and vault |
 | `POST` | `/api/users/mid-sem-catchup` | Calibrate mid-semester baseline attendance, conducted exams & tasks |
 | `POST` | `/api/courses` | Create course with credit hours & baseline calibration |
@@ -288,6 +298,10 @@ npm run desktop:build
 | `DELETE` | `/api/schedule-overrides/:id` | Remove a schedule override |
 | `POST` | `/api/exams` | Add exam with syllabus checklists and room details |
 | `POST` | `/api/tasks` | Create task with optional LMS submission link |
+| `POST` | `/api/assessment-schemes` | Save course assessment scheme (rules, CA weightage, MTT/ETT splits) |
+| `POST` | `/api/assessments` | Record or update assessment score, date, room, and seat |
+| `DELETE` | `/api/assessments/:id` | Remove an assessment component |
+| `POST` | `/api/attendance-policy` | Configure institutional grading scale & attendance marks ladder |
 
 ---
 
