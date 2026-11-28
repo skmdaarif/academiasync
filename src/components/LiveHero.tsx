@@ -28,6 +28,7 @@ interface LiveHeroProps {
   onMarkAttendance: (courseId: string, status: AttendanceStatus, date?: string, note?: string, documentRef?: string, durationMultiplier?: number) => void;
   onViewChange: (view: StudentData['activeView']) => void;
   onOpenAddModal: (type: 'slot' | 'task' | 'course') => void;
+  onOpenAddTask?: (courseId?: string) => void;
   onOpenHolidays?: () => void;
 }
 
@@ -37,6 +38,7 @@ export function LiveHero({
   onMarkAttendance,
   onViewChange,
   onOpenAddModal,
+  onOpenAddTask,
   onOpenHolidays,
 }: LiveHeroProps) {
   const [currentTime, setCurrentTime] = useState(new Date());
@@ -511,6 +513,16 @@ export function LiveHero({
                     >
                       ⚪ Not Conducted
                     </button>
+                    {onOpenAddTask && (
+                      <button
+                        onClick={() => onOpenAddTask(status.currentCourse!.id)}
+                        className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-indigo-300 bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 transition-all"
+                        title="Add an assignment, lab report, or study task for this subject"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        + Task
+                      </button>
+                    )}
                   </>
                 )}
               </div>
@@ -570,6 +582,15 @@ export function LiveHero({
                     </span>
                     <span>🕒 {formatTime12h(status.nextSlot.startTime)}</span>
                   </div>
+                  {onOpenAddTask && (
+                    <button
+                      onClick={() => onOpenAddTask(status.nextCourse!.id)}
+                      className="mt-3 text-[11px] font-semibold text-indigo-400 hover:text-indigo-300 flex items-center gap-1 transition-colors"
+                    >
+                      <Plus className="w-3 h-3" />
+                      Add assignment for {status.nextCourse.code}
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="py-4 text-center">

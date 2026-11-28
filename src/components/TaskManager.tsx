@@ -19,7 +19,8 @@ import {
   Edit3,
   X,
   Link2,
-  ExternalLink
+  ExternalLink,
+  Award
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
@@ -166,7 +167,8 @@ export function TaskManager({
 
   const todoTasks = filteredTasks.filter((t) => t.status === 'todo');
   const inProgressTasks = filteredTasks.filter((t) => t.status === 'in-progress');
-  const completedTasks = filteredTasks.filter((t) => t.status === 'completed');
+  const submittedTasks = filteredTasks.filter((t) => t.status === 'submitted');
+  const gradedTasks = filteredTasks.filter((t) => t.status === 'graded' || t.status === 'completed');
 
   return (
     <div className="space-y-6">
@@ -267,9 +269,9 @@ export function TaskManager({
 
       {/* KANBAN BOARD VIEW */}
       {viewMode === 'kanban' && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           
-          {/* Column: To Do */}
+          {/* Column 1: To Do */}
           <div className="space-y-4">
             <div className="flex items-center justify-between px-2">
               <div className="flex items-center gap-2">
@@ -301,13 +303,13 @@ export function TaskManager({
               ))}
               {todoTasks.length === 0 && (
                 <div className="p-6 rounded-3xl border border-dashed border-white/10 text-center text-xs text-slate-500">
-                  No tasks to do
+                  No pending tasks
                 </div>
               )}
             </div>
           </div>
 
-          {/* Column: In Progress */}
+          {/* Column 2: In Progress */}
           <div className="space-y-4">
             <div className="flex items-center justify-between px-2">
               <div className="flex items-center gap-2">
@@ -345,22 +347,22 @@ export function TaskManager({
             </div>
           </div>
 
-          {/* Column: Completed */}
+          {/* Column 3: Submitted */}
           <div className="space-y-4">
             <div className="flex items-center justify-between px-2">
               <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
+                <span className="w-2.5 h-2.5 rounded-full bg-sky-400" />
                 <h3 className="font-extrabold text-sm" style={{ color: theme.textPrimary }}>
-                  Completed
+                  Submitted
                 </h3>
               </div>
-              <span className="text-xs px-2 py-0.5 rounded-full bg-white/10 font-mono font-bold text-emerald-300">
-                {completedTasks.length}
+              <span className="text-xs px-2 py-0.5 rounded-full bg-white/10 font-mono font-bold text-sky-300">
+                {submittedTasks.length}
               </span>
             </div>
 
             <div className="space-y-3">
-              {completedTasks.map((task) => (
+              {submittedTasks.map((task) => (
                 <TaskCard
                   key={task.id}
                   task={task}
@@ -375,9 +377,47 @@ export function TaskManager({
                   calculateDaysRemaining={calculateDaysRemaining}
                 />
               ))}
-              {completedTasks.length === 0 && (
+              {submittedTasks.length === 0 && (
                 <div className="p-6 rounded-3xl border border-dashed border-white/10 text-center text-xs text-slate-500">
-                  No completed tasks yet
+                  No submitted tasks
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Column 4: Graded */}
+          <div className="space-y-4">
+            <div className="flex items-center justify-between px-2">
+              <div className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
+                <h3 className="font-extrabold text-sm" style={{ color: theme.textPrimary }}>
+                  Graded
+                </h3>
+              </div>
+              <span className="text-xs px-2 py-0.5 rounded-full bg-white/10 font-mono font-bold text-emerald-300">
+                {gradedTasks.length}
+              </span>
+            </div>
+
+            <div className="space-y-3">
+              {gradedTasks.map((task) => (
+                <TaskCard
+                  key={task.id}
+                  task={task}
+                  theme={theme}
+                  courseMap={courseMap}
+                  onStatusChange={handleStatusChange}
+                  onToggleSubtask={handleToggleSubtask}
+                  onEdit={(t) => setEditingTask({ ...t })}
+                  onDelete={onDeleteTask}
+                  getPriorityBadge={getPriorityBadge}
+                  getCategoryBadge={getCategoryBadge}
+                  calculateDaysRemaining={calculateDaysRemaining}
+                />
+              ))}
+              {gradedTasks.length === 0 && (
+                <div className="p-6 rounded-3xl border border-dashed border-white/10 text-center text-xs text-slate-500">
+                  No graded tasks yet
                 </div>
               )}
             </div>
@@ -502,7 +542,8 @@ export function TaskManager({
                   >
                     <option value="todo" className="bg-slate-900">To Do</option>
                     <option value="in-progress" className="bg-slate-900">In Progress</option>
-                    <option value="completed" className="bg-slate-900">Completed</option>
+                    <option value="submitted" className="bg-slate-900">Submitted</option>
+                    <option value="graded" className="bg-slate-900">Graded</option>
                   </select>
                 </div>
 
@@ -522,6 +563,66 @@ export function TaskManager({
                       </option>
                     ))}
                   </select>
+                </div>
+              </div>
+
+              {/* Continuous Assessment (Grade Hub) Linkage */}
+              <div className="p-3.5 rounded-2xl bg-white/5 border border-white/10 space-y-3">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold text-indigo-300 flex items-center gap-1.5">
+                    <Award className="w-3.5 h-3.5 text-indigo-400" />
+                    Continuous Assessment (CA) Score Sync
+                  </label>
+                  <span className="text-[10px] text-zinc-400">Optional</span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                      CA Label
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. CA1 Assignment"
+                      value={editingTask.caComponentId || ''}
+                      onChange={(e) => setEditingTask({ ...editingTask, caComponentId: e.target.value || undefined })}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/10 text-white text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                      Score Obtained
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      placeholder="e.g. 18.5"
+                      value={editingTask.scoreObtained !== undefined ? editingTask.scoreObtained : ''}
+                      onChange={(e) => setEditingTask({
+                        ...editingTask,
+                        scoreObtained: e.target.value !== '' ? parseFloat(e.target.value) : undefined
+                      })}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/10 text-white text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                      Max Marks
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="1"
+                      placeholder="e.g. 20"
+                      value={editingTask.maxScore !== undefined ? editingTask.maxScore : ''}
+                      onChange={(e) => setEditingTask({
+                        ...editingTask,
+                        maxScore: e.target.value !== '' ? parseFloat(e.target.value) : undefined
+                      })}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/10 text-white text-xs font-mono"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -744,6 +845,23 @@ function TaskCard({
         </div>
       )}
 
+      {/* Linked CA Score & Component Badge */}
+      {(task.caComponentId || task.scoreObtained !== undefined) && (
+        <div className="mt-2.5 flex items-center gap-2 flex-wrap">
+          {task.caComponentId && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
+              <Award className="w-3 h-3 text-indigo-400" />
+              <span>{task.caComponentId}</span>
+            </span>
+          )}
+          {task.scoreObtained !== undefined && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
+              <span>Score: {task.scoreObtained}/{task.maxScore || 100}</span>
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Subtasks checklist if present */}
       {totalSubtasksCount > 0 && (
         <div className="mt-3 pt-3 border-t space-y-1.5" style={{ borderColor: 'rgba(255,255,255,0.06)' }}>
@@ -784,16 +902,6 @@ function TaskCard({
 
         {/* Status transition chips */}
         <div className="flex items-center gap-1.5">
-          {task.status !== 'completed' && (
-            <button
-              onClick={() => onStatusChange(task, 'completed')}
-              className="px-2.5 py-1 rounded-lg text-[10px] font-bold text-emerald-300 bg-emerald-950/40 border border-emerald-500/30 hover:bg-emerald-900/60 transition-colors flex items-center gap-1"
-            >
-              <CheckCircle2 className="w-3 h-3" />
-              Done
-            </button>
-          )}
-
           {task.status === 'todo' && (
             <button
               onClick={() => onStatusChange(task, 'in-progress')}
@@ -803,7 +911,27 @@ function TaskCard({
             </button>
           )}
 
-          {task.status === 'completed' && (
+          {task.status === 'in-progress' && (
+            <button
+              onClick={() => onStatusChange(task, 'submitted')}
+              className="px-2.5 py-1 rounded-lg text-[10px] font-bold text-sky-300 bg-sky-950/40 border border-sky-500/30 hover:bg-sky-900/60 transition-colors flex items-center gap-1"
+            >
+              <Check className="w-3 h-3" />
+              Submit
+            </button>
+          )}
+
+          {task.status === 'submitted' && (
+            <button
+              onClick={() => onStatusChange(task, 'graded')}
+              className="px-2.5 py-1 rounded-lg text-[10px] font-bold text-emerald-300 bg-emerald-950/40 border border-emerald-500/30 hover:bg-emerald-900/60 transition-colors flex items-center gap-1"
+            >
+              <CheckCircle2 className="w-3 h-3" />
+              Graded
+            </button>
+          )}
+
+          {(task.status === 'completed' || task.status === 'graded') && (
             <button
               onClick={() => onStatusChange(task, 'todo')}
               className="px-2 py-1 rounded-lg text-[10px] text-slate-400 hover:text-white bg-white/5 transition-colors"

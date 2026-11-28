@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { StudentData, Exam, ExamCategory, ExamType, SyllabusUnit, Task } from '../types';
+import { StudentData, Exam, ExamCategory, ExamType, Task, UserAccount } from '../types';
 import { THEMES } from '../styles/themes';
 import { 
   Flame, 
@@ -22,18 +22,24 @@ import {
   AlertCircle,
   FileCheck,
   Check,
-  Sparkles
+  Sparkles,
+  Printer,
+  CheckSquare,
+  Target
 } from 'lucide-react';
 import { formatTime12h, getLocalDateString } from '../utils/timeUtils';
+import { ExamPrintModal } from './ExamPrintModal';
 import confetti from 'canvas-confetti';
 
 interface ExamCountdownHubProps {
+  user?: UserAccount;
   state: StudentData;
   onOpenAddModal?: () => void;
   onUpdateTask?: (task: Task) => void;
   onAddExam?: (exam: Omit<Exam, 'id' | 'createdAt'>) => void;
   onUpdateExam?: (exam: Exam) => void;
   onDeleteExam?: (examId: string) => void;
+  onNavigateToGradeHub?: (courseId?: string) => void;
 }
 
 interface TimeRemaining {
@@ -79,18 +85,21 @@ const CATEGORY_LABELS: Record<ExamCategory, { label: string; desc: string }> = {
 };
 
 export function ExamCountdownHub({
+  user,
   state,
   onOpenAddModal,
   onUpdateTask,
   onAddExam,
   onUpdateExam,
   onDeleteExam,
+  onNavigateToGradeHub,
 }: ExamCountdownHubProps) {
   const [, setTick] = useState(0);
   const [activeTab, setActiveTab] = useState<'all' | ExamCategory>('all');
   const [activeTypeFilter, setActiveTypeFilter] = useState<'all' | ExamType>('all');
   const [editingExam, setEditingExam] = useState<Exam | null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [showPrintModal, setShowPrintModal] = useState(false);
 
   // Form State for Add / Edit Modal
   const [formTitle, setFormTitle] = useState('');
@@ -107,8 +116,12 @@ export function ExamCountdownHub({
   const [formMarksObtained, setFormMarksObtained] = useState<string>('');
   const [formIsResultAwaiting, setFormIsResultAwaiting] = useState<boolean>(false);
   const [formNotes, setFormNotes] = useState('');
-  const [formUnits, setFormUnits] = useState<{ id: string; title: string; completed: boolean }[]>([]);
-  const [newUnitInput, setNewUnitInput] = useState('');
+  const [formMaterials, setFormMaterials] = useState<string[]>([
+    'Student ID Card',
+    'Blue / Black Pens',
+    'Scientific Calculator'
+  ]);
+  const [newMaterialInput, setNewMaterialInput] = useState('');
 
   // Target Grade Calculator State
   const [calculatorCourseId, setCalculatorCourseId] = useState<string>(() => state.courses[0]?.id || '');
@@ -160,10 +173,7 @@ export function ExamCountdownHub({
     setFormMarksObtained('');
     setFormIsResultAwaiting(false);
     setFormNotes('');
-    setFormUnits([
-      { id: '1', title: 'Unit 1: Fundamentals', completed: false },
-      { id: '2', title: 'Unit 2: Core Concepts', completed: false },
-    ]);
+    setFormMaterials(['Student ID Card', 'Blue / Black Pens', 'Scientific Calculator']);
     setIsAddModalOpen(true);
   };
 
@@ -183,7 +193,7 @@ export function ExamCountdownHub({
     setFormMarksObtained(exam.marksObtained !== undefined && exam.marksObtained !== null ? String(exam.marksObtained) : '');
     setFormIsResultAwaiting(Boolean(exam.isResultAwaiting));
     setFormNotes(exam.notes || '');
-    setFormUnits(exam.syllabusUnits ? [...exam.syllabusUnits] : []);
+    setFormMaterials(exam.allowedMaterials ? [...exam.allowedMaterials] : ['Student ID Card', 'Blue / Black Pens']);
     setIsAddModalOpen(true);
   };
 
@@ -210,7 +220,7 @@ export function ExamCountdownHub({
         maxMarks: parsedMax,
         marksObtained: parsedObtained,
         isResultAwaiting: formIsResultAwaiting,
-        syllabusUnits: formUnits,
+        allowedMaterials: formMaterials,
         notes: formNotes.trim() || undefined,
       });
     } else if (onAddExam) {
@@ -228,49 +238,13 @@ export function ExamCountdownHub({
         maxMarks: parsedMax,
         marksObtained: parsedObtained,
         isResultAwaiting: formIsResultAwaiting,
-        syllabusUnits: formUnits,
+        allowedMaterials: formMaterials,
         notes: formNotes.trim() || undefined,
         semesterNumber: state.activeSemesterNumber || 1,
       });
     }
 
     setIsAddModalOpen(false);
-  };
-
-  const handleToggleUnit = (exam: Exam, unitId: string) => {
-    if (!onUpdateExam) return;
-    const currentUnits = exam.syllabusUnits || [];
-    const updatedUnits = currentUnits.map((u) =>
-      u.id === unitId ? { ...u, completed: !u.completed } : u
-    );
-
-    const allCompletedNow = updatedUnits.every((u) => u.completed);
-    if (allCompletedNow && updatedUnits.length > 0) {
-      confetti({
-        particleCount: 50,
-        spread: 60,
-        origin: { y: 0.6 },
-      });
-    }
-
-    onUpdateExam({
-      ...exam,
-      syllabusUnits: updatedUnits,
-    });
-  };
-
-  const handleAddUnitToExam = (exam: Exam, title: string) => {
-    if (!title.trim() || !onUpdateExam) return;
-    const currentUnits = exam.syllabusUnits || [];
-    const newUnit: SyllabusUnit = {
-      id: `u_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-      title: title.trim(),
-      completed: false,
-    };
-    onUpdateExam({
-      ...exam,
-      syllabusUnits: [...currentUnits, newUnit],
-    });
   };
 
   return (
@@ -304,6 +278,13 @@ export function ExamCountdownHub({
         </div>
 
         <div className="flex items-center gap-2.5 relative z-10 flex-wrap">
+          <button
+            onClick={() => setShowPrintModal(true)}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold text-zinc-200 bg-white/5 hover:bg-white/10 border border-white/10 transition-colors shadow-sm"
+          >
+            <Printer className="w-4 h-4 text-indigo-400" />
+            <span>Print Hall Pass</span>
+          </button>
           <button
             onClick={openCreateModal}
             className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold text-white shadow-lg transition-transform hover:scale-105 active:scale-95"
@@ -560,55 +541,56 @@ export function ExamCountdownHub({
                     )}
                   </div>
 
-                  {/* Syllabus Revision Tracker */}
+                  {/* Admitted Materials & Equipment Checklist */}
                   <div className="mt-4 pt-3 border-t border-white/5">
                     <div className="flex items-center justify-between mb-2">
                       <span className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
-                        <FileCheck className="w-3.5 h-3.5 text-indigo-400" />
-                        Syllabus Units ({completedUnits}/{units.length})
+                        <CheckSquare className="w-3.5 h-3.5 text-emerald-400" />
+                        Admitted Materials & Items
                       </span>
-                      <span className="text-xs font-mono font-bold text-indigo-400">
-                        {unitProgressPct}% Revised
-                      </span>
+                      {exam.allowedMaterials && exam.allowedMaterials.length > 0 && (
+                        <span className="text-[10px] text-zinc-400 font-medium">
+                          {exam.allowedMaterials.length} required
+                        </span>
+                      )}
                     </div>
 
-                    <div className="w-full h-1.5 rounded-full bg-white/10 mb-3 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-indigo-500 transition-all duration-300"
-                        style={{ width: `${unitProgressPct}%` }}
-                      />
-                    </div>
-
-                    {units.length > 0 ? (
-                      <div className="space-y-1.5">
-                        {units.map((u) => (
-                          <button
-                            key={u.id}
-                            type="button"
-                            onClick={() => handleToggleUnit(exam, u.id)}
-                            className={`w-full flex items-center justify-between p-2 rounded-xl text-left text-xs transition-colors border ${
-                              u.completed
-                                ? 'bg-emerald-950/30 border-emerald-500/20 text-emerald-300'
-                                : 'bg-white/5 border-white/5 text-slate-300 hover:bg-white/10'
-                            }`}
+                    {exam.allowedMaterials && exam.allowedMaterials.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {exam.allowedMaterials.map((mat, i) => (
+                          <span
+                            key={i}
+                            className="px-2.5 py-1 rounded-xl bg-white/5 border border-white/10 text-xs text-zinc-200 flex items-center gap-1.5"
                           >
-                            <span className={`truncate pr-2 ${u.completed ? 'line-through opacity-70' : ''}`}>
-                              {u.title}
-                            </span>
-                            {u.completed ? (
-                              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                            ) : (
-                              <Circle className="w-4 h-4 text-slate-500 shrink-0" />
-                            )}
-                          </button>
+                            <Check className="w-3 h-3 text-emerald-400" />
+                            <span>{mat}</span>
+                          </span>
                         ))}
                       </div>
                     ) : (
                       <p className="text-[11px] text-slate-500 italic">
-                        No syllabus units added yet. Click edit to add topics.
+                        No specific materials restricted. Standard writing materials permitted.
                       </p>
                     )}
                   </div>
+
+                  {/* Target Score & Grade Hub Link */}
+                  {course && onNavigateToGradeHub && (
+                    <div className="mt-3 pt-3 border-t border-white/5 flex items-center justify-between">
+                      <div className="text-[11px] text-zinc-400 flex items-center gap-1">
+                        <Target className="w-3.5 h-3.5 text-indigo-400" />
+                        <span>Grade projection available</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onNavigateToGradeHub(course.id)}
+                        className="text-xs font-bold text-indigo-400 hover:text-indigo-300 flex items-center gap-1 transition-colors"
+                      >
+                        <span>Calculate Target Marks</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
 
                   {/* Evaluation / Marks Preview */}
                   {exam.maxMarks && (
@@ -1047,28 +1029,43 @@ export function ExamCountdownHub({
                 </div>
               </div>
 
-              {/* Syllabus Units Builder */}
+              {/* Admitted Materials & Equipment Builder */}
               <div>
                 <label className="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center justify-between">
-                  <span>Syllabus Units & Topics</span>
-                  <span className="text-[10px] text-slate-400">Checklist for revision progress</span>
+                  <span>Admitted Materials & Equipment Checklist</span>
+                  <span className="text-[10px] text-slate-400">Items student must bring</span>
                 </label>
+
+                {/* Quick Presets */}
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {['Student ID Card', 'Admit Card / Hall Ticket', 'Scientific Calculator', 'Blue / Black Pens', 'Lab Coat', 'Drawing Instruments'].map((item) => (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => {
+                        if (!formMaterials.includes(item)) {
+                          setFormMaterials((prev) => [...prev, item]);
+                        }
+                      }}
+                      className="px-2 py-0.5 rounded-lg text-[10px] font-semibold bg-white/5 hover:bg-white/10 text-zinc-300 border border-white/5"
+                    >
+                      + {item}
+                    </button>
+                  ))}
+                </div>
 
                 <div className="flex gap-2 mb-2">
                   <input
                     type="text"
-                    placeholder="Add topic (e.g. Unit 3: Graph Algorithms)"
-                    value={newUnitInput}
-                    onChange={(e) => setNewUnitInput(e.target.value)}
+                    placeholder="Add custom item (e.g. Statistical Tables)"
+                    value={newMaterialInput}
+                    onChange={(e) => setNewMaterialInput(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
-                        if (newUnitInput.trim()) {
-                          setFormUnits((prev) => [
-                            ...prev,
-                            { id: `u_${Date.now()}`, title: newUnitInput.trim(), completed: false },
-                          ]);
-                          setNewUnitInput('');
+                        if (newMaterialInput.trim()) {
+                          setFormMaterials((prev) => [...prev, newMaterialInput.trim()]);
+                          setNewMaterialInput('');
                         }
                       }
                     }}
@@ -1077,12 +1074,9 @@ export function ExamCountdownHub({
                   <button
                     type="button"
                     onClick={() => {
-                      if (newUnitInput.trim()) {
-                        setFormUnits((prev) => [
-                          ...prev,
-                          { id: `u_${Date.now()}`, title: newUnitInput.trim(), completed: false },
-                        ]);
-                        setNewUnitInput('');
+                      if (newMaterialInput.trim()) {
+                        setFormMaterials((prev) => [...prev, newMaterialInput.trim()]);
+                        setNewMaterialInput('');
                       }
                     }}
                     className="px-3 py-2 rounded-xl text-xs font-bold bg-white/10 text-white hover:bg-white/20"
@@ -1091,19 +1085,23 @@ export function ExamCountdownHub({
                   </button>
                 </div>
 
-                {formUnits.length > 0 && (
-                  <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
-                    {formUnits.map((u, idx) => (
-                      <div key={u.id} className="flex items-center justify-between p-2 rounded-xl bg-white/5 text-xs text-slate-200">
-                        <span>{u.title}</span>
+                {formMaterials.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
+                    {formMaterials.map((mat, idx) => (
+                      <span
+                        key={idx}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/5 border border-white/10 text-xs text-zinc-200"
+                      >
+                        <CheckSquare className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>{mat}</span>
                         <button
                           type="button"
-                          onClick={() => setFormUnits((prev) => prev.filter((_, i) => i !== idx))}
-                          className="text-rose-400 hover:text-rose-300 text-xs px-1"
+                          onClick={() => setFormMaterials((prev) => prev.filter((_, i) => i !== idx))}
+                          className="text-rose-400 hover:text-rose-300 ml-1 text-xs"
                         >
                           ✕
                         </button>
-                      </div>
+                      </span>
                     ))}
                   </div>
                 )}
@@ -1141,6 +1139,14 @@ export function ExamCountdownHub({
             </form>
           </div>
         </div>
+      )}
+
+      {showPrintModal && (
+        <ExamPrintModal
+          user={user || ({ id: 'current_user', name: 'Student' } as any)}
+          state={state}
+          onClose={() => setShowPrintModal(false)}
+        />
       )}
 
     </div>
