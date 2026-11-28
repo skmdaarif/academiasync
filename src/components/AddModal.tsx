@@ -16,6 +16,7 @@ import {
 } from '../types';
 import { THEMES } from '../styles/themes';
 import { DAYS_ORDER, checkSlotOverlap, parseTimeToMinutes, getLocalDateString } from '../utils/timeUtils';
+import { checkNewSlotClash } from '../utils/clashDetector';
 import { X, Plus, Calendar, CheckSquare, BookOpen, Trash2, AlertCircle, Flame, Link as LinkIcon } from 'lucide-react';
 
 interface AddModalProps {
@@ -127,12 +128,19 @@ export function AddModal({
   });
 
   // Live schedule collision check
-  const liveSlotConflict = checkSlotOverlap(state.timeSlots, {
-    day: slotDay,
-    startTime: slotStartTime,
-    endTime: slotEndTime,
-    id: initialSlot?.id,
-  });
+  const liveSlotConflict = checkNewSlotClash(
+    {
+      id: initialSlot?.id,
+      day: slotDay,
+      startTime: slotStartTime,
+      endTime: slotEndTime,
+      recurrence: slotRecurrence,
+      isOneOff: slotIsOneOff,
+      specificDate: slotSpecificDate,
+    },
+    state.timeSlots,
+    state.courses
+  );
 
   const handleSlotSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -149,17 +157,22 @@ export function AddModal({
       return;
     }
 
-    const conflict = checkSlotOverlap(state.timeSlots, {
-      day: slotDay,
-      startTime: slotStartTime,
-      endTime: slotEndTime,
-      id: initialSlot?.id,
-    });
+    const conflict = checkNewSlotClash(
+      {
+        id: initialSlot?.id,
+        day: slotDay,
+        startTime: slotStartTime,
+        endTime: slotEndTime,
+        recurrence: slotRecurrence,
+        isOneOff: slotIsOneOff,
+        specificDate: slotSpecificDate,
+      },
+      state.timeSlots,
+      state.courses
+    );
 
     if (conflict) {
-      const conflictCourse = state.courses.find((c) => c.id === conflict.courseId);
-      const courseName = conflictCourse ? conflictCourse.code : 'another class';
-      setSlotError(`Schedule conflict! This slot overlaps with ${courseName} (${conflict.startTime} - ${conflict.endTime}) on ${slotDay}.`);
+      setSlotError(conflict.message);
       return;
     }
 
@@ -450,11 +463,7 @@ export function AddModal({
               <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
                 <span>
-                  <strong>Schedule Conflict:</strong> Overlaps with{' '}
-                  <span className="font-bold underline">
-                    {state.courses.find((c) => c.id === liveSlotConflict.courseId)?.code || 'another class'}
-                  </span>{' '}
-                  ({liveSlotConflict.startTime} – {liveSlotConflict.endTime}) on {slotDay}.
+                  <strong>Schedule Conflict:</strong> {liveSlotConflict.message}
                 </span>
               </div>
             )}

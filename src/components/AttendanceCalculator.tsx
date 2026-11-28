@@ -9,24 +9,25 @@ import {
   AlertTriangle, 
   Plus, 
   Minus, 
-  RotateCcw,
-  Sparkles,
-  Sliders,
-  Target,
-  Award,
-  Building,
-  Check,
-  Trash2,
-  X,
-  Edit3,
-  BookOpen,
-  Calendar,
-  FlaskConical,
-  ChevronDown,
-  ChevronUp,
-  Gift
+  RotateCcw, 
+  Sparkles, 
+  Sliders, 
+  Target, 
+  Award, 
+  Building, 
+  Check, 
+  Trash2, 
+  X, 
+  Edit3, 
+  BookOpen, 
+  Calendar, 
+  FlaskConical, 
+  ChevronDown, 
+  ChevronUp, 
+  Gift 
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
+import { AttendanceSimulatorModal } from './AttendanceSimulatorModal';
 
 interface AttendanceCalculatorProps {
   user: UserAccount;
@@ -74,6 +75,7 @@ export function AttendanceCalculator({
   const [goalError, setGoalError] = useState('');
   const [simulatingCourseId, setSimulatingCourseId] = useState<string | null>(null);
   const [simulatedBunks, setSimulatedBunks] = useState<Record<string, number>>({});
+  const [showSimulatorModal, setShowSimulatorModal] = useState(false);
 
   const [editingClassesEnd, setEditingClassesEnd] = useState(false);
   const [tempClassesEnd, setTempClassesEnd] = useState(user.classesEndDate || '');
@@ -548,6 +550,15 @@ export function AttendanceCalculator({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          <button
+            onClick={() => setShowSimulatorModal(true)}
+            className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-cyan-300 bg-cyan-500/15 border border-cyan-500/30 hover:bg-cyan-500/25 transition-all flex items-center gap-1.5 shadow-sm"
+            title="Interactive What-If Attendance Simulator & Debarment Recovery Planner"
+          >
+            <Sliders className="w-3.5 h-3.5 text-cyan-400" />
+            What-If Simulator
+          </button>
+
           <button
             onClick={openBulkMatrix}
             className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-amber-300 bg-amber-500/15 border border-amber-500/30 hover:bg-amber-500/25 transition-all flex items-center gap-1.5 shadow-sm"
@@ -1695,6 +1706,15 @@ export function AttendanceCalculator({
             </div>
           </div>
         </div>
+      )}
+
+      {/* What-If Attendance Simulator Modal */}
+      {showSimulatorModal && (
+        <AttendanceSimulatorModal
+          user={user}
+          state={state}
+          onClose={() => setShowSimulatorModal(false)}
+        />
       )}
 
     </div>

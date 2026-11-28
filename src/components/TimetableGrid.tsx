@@ -10,6 +10,7 @@ import {
 } from '../types';
 import { THEMES } from '../styles/themes';
 import { DAYS_ORDER, getTodayDayName, formatTime12h, parseTimeToMinutes, getSlotDurationMultiplier, isHolidayDate, getEffectiveDayOfWeek, getLocalDateString } from '../utils/timeUtils';
+import { detectAllClashes } from '../utils/clashDetector';
 import { getStoredPreference, setStoredPreference } from '../services/platform';
 import { 
   Clock, 
@@ -259,9 +260,25 @@ export function TimetableGrid({
     (a, b) => parseTimeToMinutes(a.startTime) - parseTimeToMinutes(b.startTime)
   );
 
+  const clashMap = useMemo(() => {
+    return detectAllClashes(state.timeSlots, state.courses);
+  }, [state.timeSlots, state.courses]);
+
   return (
     <div className="space-y-6">
       
+      {/* Schedule Clash Warning Banner */}
+      {clashMap.size > 0 && (
+        <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 flex items-center justify-between text-xs gap-3">
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              <strong>Schedule Clash Detected:</strong> {Math.ceil(clashMap.size / 2)} overlapping class slot{Math.ceil(clashMap.size / 2) > 1 ? 's' : ''} detected on your timetable. Check the highlighted slots below.
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Top Controls Bar */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-4 rounded-3xl border"
         style={{
@@ -745,6 +762,12 @@ export function TimetableGrid({
                           📌 {slot.notes}
                         </span>
                       )}
+                      {clashMap.has(slot.id) && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-500/25 text-amber-300 border border-amber-500/40 flex items-center gap-1 shadow-sm">
+                          <AlertTriangle className="w-3 h-3 text-amber-400" />
+                          <span>Clash: {clashMap.get(slot.id)?.[0]?.clashingCourseCode}</span>
+                        </span>
+                      )}
                     </div>
 
                     <h3 className="text-lg font-bold" style={{ color: theme.textPrimary }}>
@@ -980,6 +1003,13 @@ export function TimetableGrid({
                                 <span className="font-medium text-slate-300">{slot.type}</span>
                               </div>
                             </div>
+
+                            {clashMap.has(slot.id) && (
+                              <div className="mt-1 flex items-center gap-1 text-[9px] font-bold text-amber-300 bg-amber-500/15 border border-amber-500/30 rounded px-1.5 py-0.5">
+                                <AlertTriangle className="w-2.5 h-2.5 text-amber-400 shrink-0" />
+                                <span className="truncate">Clash with {clashMap.get(slot.id)?.[0]?.clashingCourseCode}</span>
+                              </div>
+                            )}
 
                             {/* Hover Edit/Delete shortcut */}
                             <div className="absolute right-2 top-2 hidden group-hover:flex items-center gap-1 bg-slate-900/90 p-1 rounded-lg border border-white/10">
