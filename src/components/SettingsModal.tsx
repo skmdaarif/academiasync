@@ -38,7 +38,8 @@ import {
   GraduationCap,
   Percent,
   Layers,
-  Scale
+  Scale,
+  AlertTriangle
 } from 'lucide-react';
 
 interface SettingsModalProps {
@@ -90,6 +91,7 @@ export function SettingsModal({
   const [formData, setFormData] = useState<UserAccount>({ ...user });
   const [editingCourse, setEditingCourse] = useState<Course | null>(null);
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
   // Institutional Policy & Grading Engine State
   const initialPolicy: UserAttendancePolicy = state.attendancePolicy || {
@@ -1245,6 +1247,42 @@ export function SettingsModal({
             )}
           </div>
 
+          {/* Danger Zone: Reset Data & Account Deletion */}
+          <div className="p-4 sm:p-5 rounded-2xl border border-rose-500/30 bg-rose-950/20 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-rose-400 font-bold text-sm">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>Account Management & Danger Zone</span>
+              </div>
+              <span className="text-[10px] uppercase tracking-wider font-extrabold text-rose-400/80 bg-rose-500/10 px-2 py-0.5 rounded border border-rose-500/20">
+                Permanent Actions
+              </span>
+            </div>
+            <p className="text-xs text-rose-200/70 leading-relaxed">
+              Delete your student profile, or wipe your schedule to start fresh. Deleting your account completely erases all your courses, attendance history, tasks, exam countdowns, and database records.
+            </p>
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={handleClearData}
+                className="px-3 py-1.5 rounded-xl text-xs font-semibold text-amber-300 bg-amber-500/15 border border-amber-500/30 hover:bg-amber-500/25 flex items-center gap-1.5 transition-colors"
+                title="Wipe schedule and start blank while keeping your account"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset Timetable Data
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowDeleteConfirm(true)}
+                className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-rose-200 bg-rose-600/30 border border-rose-500/50 hover:bg-rose-600/50 flex items-center gap-1.5 transition-colors shadow-sm"
+                title="Permanently remove your account and all data"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete Account Permanently
+              </button>
+            </div>
+          </div>
+
           {/* Footer controls */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-white/10">
             <div className="flex items-center gap-2 flex-wrap">
@@ -1273,24 +1311,6 @@ export function SettingsModal({
                   Sync to SQLite DB
                 </button>
               )}
-              <button
-                type="button"
-                onClick={handleClearData}
-                className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1.5 py-1 px-2 rounded-lg hover:bg-amber-950/30 transition-colors"
-                title="Wipe schedule and start blank while keeping account"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Reset Data
-              </button>
-              <button
-                type="button"
-                onClick={handleDeleteAccount}
-                className="text-xs text-rose-400 hover:text-rose-300 flex items-center gap-1.5 py-1 px-2 rounded-lg hover:bg-rose-950/30 transition-colors"
-                title="Permanently remove your account and all data"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                Delete Account
-              </button>
             </div>
 
             <div className="flex items-center justify-end gap-2">
@@ -1314,6 +1334,60 @@ export function SettingsModal({
         </form>
 
       </div>
+
+      {/* Permanent Account Deletion Confirmation Modal */}
+      {showDeleteConfirm && (
+        <div className="fixed inset-0 z-70 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <div 
+            className="w-full max-w-md rounded-3xl p-6 sm:p-7 border border-rose-500/40 shadow-2xl relative bg-slate-950 text-white space-y-4"
+          >
+            <div className="w-12 h-12 rounded-2xl bg-rose-500/20 border border-rose-500/30 flex items-center justify-center text-rose-400">
+              <Trash2 className="w-6 h-6" />
+            </div>
+
+            <div>
+              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                Delete Student Account?
+              </h3>
+              <p className="text-xs text-rose-200/80 mt-1 leading-relaxed">
+                This will permanently delete the account for <strong className="text-white">{user.name}</strong> ({user.username || user.email || 'Student'}).
+              </p>
+              <div className="mt-3 p-3 rounded-xl bg-rose-950/40 border border-rose-500/20 text-[11px] text-rose-300 space-y-1">
+                <p className="font-semibold">⚠️ All following data will be erased immediately:</p>
+                <ul className="list-disc pl-4 space-y-0.5 text-rose-200/70">
+                  <li>All courses, credit definitions, and professors</li>
+                  <li>Weekly timetable schedule & custom overrides</li>
+                  <li>Every lecture attendance log & OD history</li>
+                  <li>Assignments, Kanban tasks, and deadlines</li>
+                  <li>Exam schedules, seat numbers, and marks</li>
+                  <li>Local SQLite database records & backups</li>
+                </ul>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => setShowDeleteConfirm(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white bg-white/5 hover:bg-white/10 transition-colors"
+              >
+                Keep Account (Cancel)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowDeleteConfirm(false);
+                  onDeleteAccount();
+                }}
+                className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-500 shadow-lg shadow-rose-950/50 transition-all flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Yes, Delete Permanently
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Course Edit Submodal */}
       {editingCourse && (

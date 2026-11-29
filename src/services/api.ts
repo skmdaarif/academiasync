@@ -1066,23 +1066,59 @@ export async function apiLogAttendance(
   const data = getLocalStudentData(userId);
   const course = data.courses.find((c) => c.id === courseId);
   const nowStr = date || getLocalDateString();
-  const record: AttendanceRecord = {
-    id: `att_${Date.now()}`,
-    courseId,
-    date: nowStr,
-    status,
-    note,
-    documentRef,
-    periodsCount: mult,
-    semesterNumber: semesterNumber || data.activeSemesterNumber || 1,
-  };
-  data.attendanceRecords.unshift(record);
+  const existingIndex = data.attendanceRecords.findIndex((r) => r.courseId === courseId && r.date === nowStr);
 
-  const isCounted = status === 'present' || status === 'absent';
-  if (course && isCounted) {
-    course.totalClasses = (course.totalClasses || 0) + mult;
-    if (status === 'present') {
-      course.attendedClasses = (course.attendedClasses || 0) + mult;
+  let record: AttendanceRecord;
+
+  if (existingIndex !== -1) {
+    const existing = data.attendanceRecords[existingIndex];
+    const oldMult = existing.periodsCount || 1;
+    const oldWasPresent = existing.status === 'present';
+    const oldWasCounted = existing.status === 'present' || existing.status === 'absent';
+
+    const newIsPresent = status === 'present';
+    const newIsCounted = status === 'present' || status === 'absent';
+
+    if (course) {
+      if (oldWasCounted) {
+        course.totalClasses = Math.max(0, (course.totalClasses || 0) - oldMult);
+      }
+      if (oldWasPresent) {
+        course.attendedClasses = Math.max(0, (course.attendedClasses || 0) - oldMult);
+      }
+      if (newIsCounted) {
+        course.totalClasses = (course.totalClasses || 0) + mult;
+      }
+      if (newIsPresent) {
+        course.attendedClasses = (course.attendedClasses || 0) + mult;
+      }
+    }
+
+    existing.status = status;
+    existing.periodsCount = mult;
+    if (note !== undefined) existing.note = note;
+    if (documentRef !== undefined) existing.documentRef = documentRef;
+    if (semesterNumber) existing.semesterNumber = semesterNumber;
+    record = existing;
+  } else {
+    record = {
+      id: `att_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      courseId,
+      date: nowStr,
+      status,
+      note,
+      documentRef,
+      periodsCount: mult,
+      semesterNumber: semesterNumber || data.activeSemesterNumber || 1,
+    };
+    data.attendanceRecords.unshift(record);
+
+    const isCounted = status === 'present' || status === 'absent';
+    if (course && isCounted) {
+      course.totalClasses = (course.totalClasses || 0) + mult;
+      if (status === 'present') {
+        course.attendedClasses = (course.attendedClasses || 0) + mult;
+      }
     }
   }
 
@@ -1096,7 +1132,7 @@ export async function apiLogAttendance(
       code: 'COURSE',
       name: 'Course',
       color: '#3b82f6',
-      totalClasses: isCounted ? mult : 0,
+      totalClasses: (status === 'present' || status === 'absent') ? mult : 0,
       attendedClasses: status === 'present' ? mult : 0,
     },
   };
@@ -1138,11 +1174,12 @@ export async function apiDeleteAttendanceRecord(
   if (course) {
     const isPresent = rec.status === 'present';
     const isCounted = rec.status === 'present' || rec.status === 'absent';
+    const mult = rec.periodsCount || 1;
     if (isCounted) {
-      course.totalClasses = Math.max(0, (course.totalClasses || 0) - 1);
+      course.totalClasses = Math.max(0, (course.totalClasses || 0) - mult);
     }
     if (isPresent) {
-      course.attendedClasses = Math.max(0, (course.attendedClasses || 0) - 1);
+      course.attendedClasses = Math.max(0, (course.attendedClasses || 0) - mult);
     }
   }
 

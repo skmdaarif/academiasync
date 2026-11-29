@@ -2122,19 +2122,51 @@ app.post('/api/attendance', requireAuth, (req, res) => {
     const heldIncrement = isCounted ? multiplier : 0;
     const attendedIncrement = isPresent ? multiplier : 0;
 
+    let finalRecordId = recordId;
     const logTx = db.transaction(() => {
-      db.prepare(`
-        INSERT INTO attendance_records (id, user_id, course_id, log_date, status, note, document_ref, periods_count, semester_number)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(recordId, effectiveUserId, courseId, logDate, status, note || null, documentRef || null, multiplier, semNumber);
+      const existing = db.prepare(`
+        SELECT id, status, COALESCE(periods_count, 1) as periods_count FROM attendance_records
+        WHERE user_id = ? AND course_id = ? AND log_date = ?
+      `).get(effectiveUserId, courseId, logDate);
 
-      if (heldIncrement > 0) {
+      if (existing) {
+        finalRecordId = existing.id;
+        const oldMult = existing.periods_count || 1;
+        const oldWasExcusedCredit = userRow?.excused_policy === 'credit' && existing.status === 'excused';
+        const oldWasPresent = existing.status === 'present' || oldWasExcusedCredit;
+        const oldWasCounted = existing.status === 'present' || existing.status === 'absent' || oldWasExcusedCredit;
+
+        const deltaHeld = heldIncrement - (oldWasCounted ? oldMult : 0);
+        const deltaAttended = attendedIncrement - (oldWasPresent ? oldMult : 0);
+
         db.prepare(`
-          UPDATE courses
-          SET total_classes_held = total_classes_held + ?,
-              attended_classes = attended_classes + ?
-          WHERE id = ? AND user_id = ?
-        `).run(heldIncrement, attendedIncrement, courseId, effectiveUserId);
+          UPDATE attendance_records
+          SET status = ?, note = ?, document_ref = ?, periods_count = ?, semester_number = ?
+          WHERE id = ?
+        `).run(status, note || null, documentRef || null, multiplier, semNumber, existing.id);
+
+        if (deltaHeld !== 0 || deltaAttended !== 0) {
+          db.prepare(`
+            UPDATE courses
+            SET total_classes_held = MAX(0, total_classes_held + ?),
+                attended_classes = MAX(0, attended_classes + ?)
+            WHERE id = ? AND user_id = ?
+          `).run(deltaHeld, deltaAttended, courseId, effectiveUserId);
+        }
+      } else {
+        db.prepare(`
+          INSERT INTO attendance_records (id, user_id, course_id, log_date, status, note, document_ref, periods_count, semester_number)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(recordId, effectiveUserId, courseId, logDate, status, note || null, documentRef || null, multiplier, semNumber);
+
+        if (heldIncrement > 0) {
+          db.prepare(`
+            UPDATE courses
+            SET total_classes_held = total_classes_held + ?,
+                attended_classes = attended_classes + ?
+            WHERE id = ? AND user_id = ?
+          `).run(heldIncrement, attendedIncrement, courseId, effectiveUserId);
+        }
       }
     });
 
@@ -2145,7 +2177,7 @@ app.post('/api/attendance', requireAuth, (req, res) => {
              COALESCE(periods_count, 1) as periodsCount,
              COALESCE(semester_number, 1) as semesterNumber
       FROM attendance_records WHERE id = ?
-    `).get(recordId);
+    `).get(finalRecordId);
 
     const updatedCourse = db.prepare(`
       SELECT id, code, name, total_classes_held as totalClasses, attended_classes as attendedClasses

@@ -33,7 +33,9 @@ import {
   Palmtree,
   ArrowRightLeft,
   AlertTriangle,
-  GraduationCap
+  GraduationCap,
+  RotateCcw,
+  ShieldCheck
 } from 'lucide-react';
 
 interface TimetableGridProps {
@@ -50,6 +52,7 @@ interface TimetableGridProps {
   onUpdateCourse?: (course: Course) => void;
   onDeleteCourse?: (courseId: string) => void;
   onMarkAttendance: (courseId: string, status: AttendanceStatus, date?: string, note?: string, documentRef?: string, durationMultiplier?: number) => void;
+  onDeleteAttendanceRecord?: (recordId: string) => void;
 }
 
 const PRESET_COLORS = [
@@ -78,6 +81,7 @@ export function TimetableGrid({
   onUpdateCourse,
   onDeleteCourse,
   onMarkAttendance,
+  onDeleteAttendanceRecord,
 }: TimetableGridProps) {
   const todayName = getTodayDayName(state.scheduleOverrides);
   const [selectedDay, setSelectedDay] = useState<DayOfWeek>(todayName);
@@ -798,62 +802,125 @@ export function TimetableGrid({
                     {/* Quick Attendance */}
                     {(() => {
                       const todayRec = state.attendanceRecords?.find((r) => r.courseId === course.id && r.date === getLocalDateString());
+                      const mult = getSlotDurationMultiplier(slot);
                       if (!todayRec) {
                         return (
-                          <>
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <button
                               onClick={() => {
-                                const mult = getSlotDurationMultiplier(slot);
                                 onMarkAttendance(course.id, 'present', undefined, undefined, undefined, mult);
                               }}
-                              className="p-2 rounded-xl text-xs font-semibold text-emerald-400 bg-emerald-950/40 border border-emerald-500/30 hover:bg-emerald-900/60 transition-all flex items-center gap-1"
+                              className="p-1.5 px-2.5 rounded-xl text-xs font-semibold text-emerald-400 bg-emerald-950/40 border border-emerald-500/30 hover:bg-emerald-900/60 transition-all flex items-center gap-1"
                               title="Log Present"
                             >
-                              <CheckCircle2 className="w-4 h-4" />
+                              <CheckCircle2 className="w-3.5 h-3.5" />
                               <span className="hidden sm:inline">Present</span>
                             </button>
 
                             <button
                               onClick={() => {
-                                const mult = getSlotDurationMultiplier(slot);
                                 onMarkAttendance(course.id, 'absent', undefined, undefined, undefined, mult);
                               }}
-                              className="p-2 rounded-xl text-xs font-semibold text-rose-400 bg-rose-950/40 border border-rose-500/30 hover:bg-rose-900/60 transition-all flex items-center gap-1"
+                              className="p-1.5 px-2.5 rounded-xl text-xs font-semibold text-rose-400 bg-rose-950/40 border border-rose-500/30 hover:bg-rose-900/60 transition-all flex items-center gap-1"
                               title="Log Absent / Bunk"
                             >
-                              <XCircle className="w-4 h-4" />
+                              <XCircle className="w-3.5 h-3.5" />
                               <span className="hidden sm:inline">Missed</span>
                             </button>
 
                             <button
                               onClick={() => {
-                                const mult = getSlotDurationMultiplier(slot);
+                                onMarkAttendance(course.id, 'excused', undefined, 'On-Duty (OD)', undefined, mult);
+                              }}
+                              className="p-1.5 px-2.5 rounded-xl text-xs font-semibold text-amber-300 bg-amber-950/40 border border-amber-500/30 hover:bg-amber-900/60 transition-all flex items-center gap-1"
+                              title="Log On-Duty (OD / Medical / Hackathon)"
+                            >
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              <span className="hidden sm:inline">OD</span>
+                            </button>
+
+                            <button
+                              onClick={() => {
                                 onMarkAttendance(course.id, 'cancelled', undefined, undefined, undefined, mult);
                               }}
-                              className="p-2 rounded-xl text-xs font-semibold text-slate-300 bg-slate-800/80 border border-slate-600/40 hover:bg-slate-700/80 transition-all flex items-center gap-1"
+                              className="p-1.5 px-2 rounded-xl text-xs font-semibold text-slate-300 bg-slate-800/80 border border-slate-600/40 hover:bg-slate-700/80 transition-all flex items-center gap-1"
                               title="Class Not Conducted / Holiday / Half-Day (0 safe bunk penalty)"
                             >
                               <span>⚪</span>
-                              <span className="hidden sm:inline">Not Conducted</span>
+                              <span className="hidden sm:inline">Not Held</span>
                             </button>
-                          </>
+                          </div>
                         );
                       }
                       const isPresent = todayRec.status === 'present';
+                      const isExcused = todayRec.status === 'excused';
                       const isCancelled = todayRec.status === 'cancelled';
                       return (
-                        <span className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border flex items-center gap-1 ${
-                          isPresent 
-                            ? 'text-emerald-300 bg-emerald-950/40 border-emerald-500/30'
-                            : isCancelled
-                            ? 'text-slate-300 bg-slate-800/60 border-slate-600/40'
-                            : 'text-rose-300 bg-rose-950/40 border-rose-500/30'
-                        }`}>
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">
-                            {isPresent ? 'Logged: Present ✓' : isCancelled ? 'Logged: Not Held ⚪' : 'Logged: Missed ✕'}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border flex items-center gap-1 ${
+                            isPresent 
+                              ? 'text-emerald-300 bg-emerald-950/40 border-emerald-500/30'
+                              : isExcused
+                              ? 'text-amber-300 bg-amber-950/40 border-amber-500/30'
+                              : isCancelled
+                              ? 'text-slate-300 bg-slate-800/60 border-slate-600/40'
+                              : 'text-rose-300 bg-rose-950/40 border-rose-500/30'
+                          }`}>
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">
+                              {isPresent ? 'Present ✓' : isExcused ? 'On-Duty 🛡️' : isCancelled ? 'Not Held ⚪' : 'Missed ✕'}
+                            </span>
                           </span>
-                        </span>
+
+                          {/* Quick Switch Buttons */}
+                          <div className="flex items-center gap-1 bg-white/5 p-0.5 rounded-xl border border-white/10 text-[10px]">
+                            <button
+                              onClick={() => onMarkAttendance(course.id, 'present', undefined, undefined, undefined, mult)}
+                              className={`px-1.5 py-0.5 rounded font-bold transition-colors ${
+                                isPresent ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-emerald-300'
+                              }`}
+                              title="Switch to Present"
+                            >
+                              P
+                            </button>
+                            <button
+                              onClick={() => onMarkAttendance(course.id, 'absent', undefined, undefined, undefined, mult)}
+                              className={`px-1.5 py-0.5 rounded font-bold transition-colors ${
+                                todayRec.status === 'absent' ? 'bg-rose-600 text-white' : 'text-slate-400 hover:text-rose-300'
+                              }`}
+                              title="Switch to Missed"
+                            >
+                              M
+                            </button>
+                            <button
+                              onClick={() => onMarkAttendance(course.id, 'excused', undefined, 'On-Duty (OD)', undefined, mult)}
+                              className={`px-1.5 py-0.5 rounded font-bold transition-colors ${
+                                isExcused ? 'bg-amber-600 text-white' : 'text-slate-400 hover:text-amber-300'
+                              }`}
+                              title="Switch to OD"
+                            >
+                              OD
+                            </button>
+                            <button
+                              onClick={() => onMarkAttendance(course.id, 'cancelled', undefined, undefined, undefined, mult)}
+                              className={`px-1.5 py-0.5 rounded font-bold transition-colors ${
+                                isCancelled ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-slate-200'
+                              }`}
+                              title="Switch to Not Held"
+                            >
+                              ⚪
+                            </button>
+                            {onDeleteAttendanceRecord && (
+                              <button
+                                onClick={() => onDeleteAttendanceRecord(todayRec.id)}
+                                className="px-1.5 py-0.5 rounded font-bold text-slate-400 hover:text-rose-400 hover:bg-rose-950/40 transition-colors"
+                                title="Reset to Not Marked (Delete entry)"
+                              >
+                                <RotateCcw className="w-2.5 h-2.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       );
                     })()}
 

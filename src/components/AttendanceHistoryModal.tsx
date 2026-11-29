@@ -402,7 +402,17 @@ export function AttendanceHistoryModal({
                         <span className="text-[11px] text-slate-400 font-mono">
                           {rec.date}
                         </span>
-                        {getStatusBadge(rec.status)}
+                        <select
+                          value={rec.status}
+                          onChange={(e) => onLogAttendance(rec.courseId, e.target.value as AttendanceStatus, rec.date, rec.note, rec.documentRef)}
+                          className="px-2 py-0.5 rounded-lg bg-black/50 border border-white/10 text-[11px] font-bold text-white focus:outline-none cursor-pointer"
+                          title="Change attendance status for this date"
+                        >
+                          <option value="present" className="bg-slate-900 text-emerald-400">Present ✓</option>
+                          <option value="absent" className="bg-slate-900 text-rose-400">Absent / Missed ✕</option>
+                          <option value="excused" className="bg-slate-900 text-amber-400">Excused / OD 🛡️</option>
+                          <option value="cancelled" className="bg-slate-900 text-slate-400">Not Conducted ⚪</option>
+                        </select>
                       </div>
                       <p className="text-xs text-slate-400 truncate mt-0.5">
                         {course?.name || 'Class Session'}

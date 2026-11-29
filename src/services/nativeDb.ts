@@ -961,21 +961,54 @@ export async function nativeLogAttendance(
   };
 
   if (db) {
-    await db.execute(`
-      INSERT INTO attendance_records (
-        id, user_id, course_id, log_date, status, note, document_ref,
-        periods_count, semester_number
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-    `, [id, userId, courseId, logDate, status, note || null, documentRef || null, mult, semNum]);
+    const existingRows = await db.select(
+      'SELECT id, status, periods_count FROM attendance_records WHERE user_id = $1 AND course_id = $2 AND log_date = $3',
+      [userId, courseId, logDate]
+    );
 
-    if (status === 'present' || status === 'absent') {
-      const isPresent = status === 'present';
+    if ((existingRows as any[]).length > 0) {
+      const existing = (existingRows as any[])[0];
+      const oldMult = existing.periods_count || 1;
+      const oldWasPresent = existing.status === 'present';
+      const oldWasCounted = existing.status === 'present' || existing.status === 'absent';
+
+      const newIsPresent = status === 'present';
+      const newIsCounted = status === 'present' || status === 'absent';
+
+      const deltaTotal = (newIsCounted ? mult : 0) - (oldWasCounted ? oldMult : 0);
+      const deltaAttended = (newIsPresent ? mult : 0) - (oldWasPresent ? oldMult : 0);
+
+      await db.execute(`
+        UPDATE attendance_records SET
+          status = $1, note = $2, document_ref = $3, periods_count = $4, semester_number = $5
+        WHERE id = $6
+      `, [status, note || null, documentRef || null, mult, semNum, existing.id]);
+
       await db.execute(`
         UPDATE courses SET
-          total_classes_held = total_classes_held + $1,
-          attended_classes = attended_classes + $2
+          total_classes_held = MAX(0, total_classes_held + $1),
+          attended_classes = MAX(0, attended_classes + $2)
         WHERE id = $3
-      `, [mult, isPresent ? mult : 0, courseId]);
+      `, [deltaTotal, deltaAttended, courseId]);
+
+      record.id = existing.id;
+    } else {
+      await db.execute(`
+        INSERT INTO attendance_records (
+          id, user_id, course_id, log_date, status, note, document_ref,
+          periods_count, semester_number
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      `, [id, userId, courseId, logDate, status, note || null, documentRef || null, mult, semNum]);
+
+      if (status === 'present' || status === 'absent') {
+        const isPresent = status === 'present';
+        await db.execute(`
+          UPDATE courses SET
+            total_classes_held = total_classes_held + $1,
+            attended_classes = attended_classes + $2
+          WHERE id = $3
+        `, [mult, isPresent ? mult : 0, courseId]);
+      }
     }
   }
 

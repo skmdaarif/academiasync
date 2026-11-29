@@ -14,7 +14,9 @@ import {
   Bell,
   Volume2,
   VolumeX,
-  Palmtree
+  Palmtree,
+  RotateCcw,
+  ShieldCheck
 } from 'lucide-react';
 import { StudentData, AttendanceStatus, UserAccount } from '../types';
 import { THEMES } from '../styles/themes';
@@ -26,6 +28,7 @@ interface LiveHeroProps {
   user: UserAccount;
   state: StudentData;
   onMarkAttendance: (courseId: string, status: AttendanceStatus, date?: string, note?: string, documentRef?: string, durationMultiplier?: number) => void;
+  onDeleteAttendanceRecord?: (recordId: string) => void;
   onViewChange: (view: StudentData['activeView']) => void;
   onOpenAddModal: (type: 'slot' | 'task' | 'course') => void;
   onOpenAddTask?: (courseId?: string) => void;
@@ -36,6 +39,7 @@ export function LiveHero({
   user,
   state,
   onMarkAttendance,
+  onDeleteAttendanceRecord,
   onViewChange,
   onOpenAddModal,
   onOpenAddTask,
@@ -474,16 +478,83 @@ export function LiveHero({
 
               <div className="flex items-center gap-2 flex-wrap">
                 {activeClassLoggedToday ? (
-                  <span className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold border ${
-                    activeClassLoggedToday.status === 'present'
-                      ? 'bg-emerald-950/40 text-emerald-300 border-emerald-500/30'
-                      : activeClassLoggedToday.status === 'cancelled'
-                      ? 'bg-slate-800/80 text-slate-300 border-slate-600/40'
-                      : 'bg-rose-950/40 text-rose-300 border-rose-500/30'
-                  }`}>
-                    <CheckCircle2 className="w-4 h-4" />
-                    Today: {activeClassLoggedToday.status === 'present' ? 'Present ✓' : activeClassLoggedToday.status === 'cancelled' ? 'Not Conducted ⚪' : 'Missed ✕'}
-                  </span>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border ${
+                      activeClassLoggedToday.status === 'present'
+                        ? 'bg-emerald-950/40 text-emerald-300 border-emerald-500/30'
+                        : activeClassLoggedToday.status === 'excused'
+                        ? 'bg-amber-950/40 text-amber-300 border-amber-500/30'
+                        : activeClassLoggedToday.status === 'cancelled'
+                        ? 'bg-slate-800/80 text-slate-300 border-slate-600/40'
+                        : 'bg-rose-950/40 text-rose-300 border-rose-500/30'
+                    }`}>
+                      <CheckCircle2 className="w-4 h-4" />
+                      Today: {activeClassLoggedToday.status === 'present' ? 'Present ✓' : activeClassLoggedToday.status === 'excused' ? 'On-Duty (OD) 🛡️' : activeClassLoggedToday.status === 'cancelled' ? 'Not Conducted ⚪' : 'Missed ✕'}
+                    </span>
+
+                    {/* Quick Correction Bar */}
+                    <div className="flex items-center gap-1 bg-white/5 p-1 rounded-xl border border-white/10 text-xs">
+                      <span className="text-[10px] text-slate-400 font-medium px-1.5 hidden sm:inline">Change:</span>
+                      <button
+                        onClick={() => {
+                          const multiplier = status.currentSlot ? getSlotDurationMultiplier(status.currentSlot) : 1;
+                          onMarkAttendance(status.currentCourse!.id, 'present', undefined, undefined, undefined, multiplier);
+                        }}
+                        className={`px-2 py-1 rounded-lg font-bold transition-all ${
+                          activeClassLoggedToday.status === 'present' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-400 hover:text-emerald-300 hover:bg-emerald-950/30'
+                        }`}
+                        title="Change to Present"
+                      >
+                        Present
+                      </button>
+                      <button
+                        onClick={() => {
+                          const multiplier = status.currentSlot ? getSlotDurationMultiplier(status.currentSlot) : 1;
+                          onMarkAttendance(status.currentCourse!.id, 'absent', undefined, undefined, undefined, multiplier);
+                        }}
+                        className={`px-2 py-1 rounded-lg font-bold transition-all ${
+                          activeClassLoggedToday.status === 'absent' ? 'bg-rose-600 text-white shadow-sm' : 'text-slate-400 hover:text-rose-300 hover:bg-rose-950/30'
+                        }`}
+                        title="Change to Missed / Absent"
+                      >
+                        Missed
+                      </button>
+                      <button
+                        onClick={() => {
+                          const multiplier = status.currentSlot ? getSlotDurationMultiplier(status.currentSlot) : 1;
+                          onMarkAttendance(status.currentCourse!.id, 'excused', undefined, 'On-Duty (OD)', undefined, multiplier);
+                        }}
+                        className={`px-2 py-1 rounded-lg font-bold transition-all ${
+                          activeClassLoggedToday.status === 'excused' ? 'bg-amber-600 text-white shadow-sm' : 'text-slate-400 hover:text-amber-300 hover:bg-amber-950/30'
+                        }`}
+                        title="Change to On-Duty (OD / Medical)"
+                      >
+                        OD
+                      </button>
+                      <button
+                        onClick={() => {
+                          const multiplier = status.currentSlot ? getSlotDurationMultiplier(status.currentSlot) : 1;
+                          onMarkAttendance(status.currentCourse!.id, 'cancelled', undefined, undefined, undefined, multiplier);
+                        }}
+                        className={`px-2 py-1 rounded-lg font-bold transition-all ${
+                          activeClassLoggedToday.status === 'cancelled' ? 'bg-slate-700 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-white/10'
+                        }`}
+                        title="Change to Not Conducted"
+                      >
+                        ⚪ Not Held
+                      </button>
+                      {onDeleteAttendanceRecord && (
+                        <button
+                          onClick={() => onDeleteAttendanceRecord(activeClassLoggedToday.id)}
+                          className="px-2 py-1 rounded-lg font-bold text-slate-400 hover:text-rose-300 hover:bg-rose-950/40 transition-all flex items-center gap-1"
+                          title="Reset to Not Marked (Delete entry for today)"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          Unmark
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 ) : (
                   <>
                     <button
@@ -502,6 +573,17 @@ export function LiveHero({
                     >
                       <XCircle className="w-4 h-4" />
                       Missed / Bunk
+                    </button>
+                    <button
+                      onClick={() => {
+                        const multiplier = status.currentSlot ? getSlotDurationMultiplier(status.currentSlot) : 1;
+                        onMarkAttendance(status.currentCourse!.id, 'excused', undefined, 'On-Duty (OD)', undefined, multiplier);
+                      }}
+                      className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 transition-all"
+                      title="On-Duty (OD), Sports, Hackathon, or Medical Leave"
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      OD
                     </button>
                     <button
                       onClick={() => {

@@ -1022,6 +1022,7 @@ export function App() {
               user={currentUser}
               state={viewState}
               onMarkAttendance={handleMarkAttendance}
+              onDeleteAttendanceRecord={handleDeleteAttendanceRecord}
               onViewChange={handleViewChange}
               onOpenHolidays={() => setShowHolidayModal(true)}
               onOpenAddTask={(courseId) => setAddModalType('task')}
@@ -1070,6 +1071,7 @@ export function App() {
                     onUpdateCourse={handleUpdateCourse}
                     onDeleteCourse={handleDeleteCourse}
                     onMarkAttendance={handleMarkAttendance}
+                    onDeleteAttendanceRecord={handleDeleteAttendanceRecord}
                   />
                 </div>
 
@@ -1168,6 +1170,7 @@ export function App() {
               onUpdateCourse={handleUpdateCourse}
               onDeleteCourse={handleDeleteCourse}
               onMarkAttendance={handleMarkAttendance}
+              onDeleteAttendanceRecord={handleDeleteAttendanceRecord}
             />
           </div>
         )}
