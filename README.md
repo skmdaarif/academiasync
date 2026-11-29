@@ -14,9 +14,9 @@
 
 ## 📖 Overview
 
-**AcademiaSync** is a full-stack, local-first academic operating system engineered specifically for college and university students worldwide. It combines real-time lecture tracking, timetable PDF scanning, an intelligent attendance engine with **Safe Bunk Capacity** and **Shortage Recovery**, institutional **Day Order Swaps**, and a comprehensive **Academic Performance & CGPA Optimization Hub**.
+**AcademiaSync** is a full-stack, local-first academic operating system engineered specifically for college and university students worldwide. It combines real-time lecture tracking, timetable PDF scanning, an intelligent attendance engine with **Safe Bunk Capacity** and **Shortage Recovery**, institutional **Day Order Swaps**, live **WebCal Calendar Sync**, real-time **Schedule Clash Detection**, and a comprehensive **Academic Performance & CGPA Optimization Hub**.
 
-With v3.0.0, AcademiaSync introduces a universal grade engine supporting both **10-point** and **4-point** grade scales, customizable Continuous Assessment (CA) rules (*Best N of M*, *Hybrid Conditional*), Theory vs. Practical exam splits for Mid-Terms (MTT) and End-Terms (ETT), a dynamic **Attendance Marks Ladder**, a **Reverse Target Calculator** ("What-If" score predictor), and **Mode-Specific Authentication** (case-sensitive usernames for offline desktop, email for web) protected by **6-Digit Security PINs**.
+With v3.0.0, AcademiaSync introduces a universal grade engine supporting both **10-point** and **4-point** grade scales, customizable Continuous Assessment (CA) rules (*Best N of M*, *Hybrid Conditional*), Theory vs. Practical exam splits for Mid-Terms (MTT) and End-Terms (ETT), a dynamic **Attendance Marks Ladder**, an interactive **What-If Attendance Simulator**, **4-Stage Task Kanban with CA Scoring**, **256-bit AES-GCM Encrypted Backups**, and **Mode-Specific Authentication** (case-sensitive usernames for offline desktop, email for web) protected by **6-Digit Security PINs**.
 
 Running on a **zero-configuration embedded SQLite engine** (`better-sqlite3` and native Tauri SQLite), you can clone and run AcademiaSync on a personal laptop without setting up external database servers or cloud accounts.
 
@@ -168,8 +168,16 @@ http://localhost:5173
 
 ---
 
-## 🏗️ Production Build & Local Single-Port Server
+## 🏗️ Production Build & Automated Testing
 
+### Run Full Test Suite
+AcademiaSync includes a comprehensive end-to-end and unit test suite covering schedule collision algorithms, 256-bit AES-GCM cryptography, RFC 5545 iCalendar streams, database migrations, and live HTTP API flows:
+
+```bash
+npm test
+```
+
+### Build & Run Production Server
 To create an optimized production build and serve the application and REST API together on a single port:
 
 ```bash
@@ -196,48 +204,73 @@ The application will be live at **`http://localhost:5001`**.
 - **Reverse Target Calculator ("What-If" Exam Predictor)**: Select any desired target grade (e.g. $A+$ or $O$) and let the system calculate the exact marks needed in final exams.
 - **CIE Passing Floor Guard**: Real-time internal eligibility monitoring with alert banners before final exams.
 
-### 2. 🪪 Mode-Specific Identity & 6-Digit PIN Security
+### 2. 📅 Live Calendar Sync & WebCal Subscriptions (`webcal://`)
+- **Live Subscription Feed**: Subscribe to your real-time schedule via WebCal feed (`webcal://.../api/calendar/feed/:token.ics`). Any timetable change or new exam automatically reflects across **Apple Calendar**, **Google Calendar**, and **Microsoft Outlook**.
+- **Private Calendar Tokens**: Secured via private tokens with one-click token regeneration to revoke old calendar links at any time.
+- **RFC 5545 iCalendar Exports**: Download standalone `.ics` packages for weekly lectures, upcoming assignments, or university exams with pre-configured 24-hour and 2-hour advance alarms.
+
+### 3. ⚠️ Real-Time Schedule Clash Detection
+- **Intelligent Collision Detection**: Automatically flags overlapping lectures and lab periods while respecting lab batch isolation and odd/even week cycle cadences.
+- **Visual Warning Badges**: Highlights collisions with amber warning badges across both Daily and Weekly timetable views.
+- **Pre-Creation Conflict Guard**: Validates slots during entry to warn students before saving conflicting classes.
+
+### 4. 🧮 Interactive "What-If" Attendance Simulator & Recovery Planner
+- **Dedicated Simulation Center**: Open the dedicated simulator from the Attendance Calculator toolbar to test scenarios across individual subjects or your entire semester.
+- **Absence Trajectory Modeling**: Drag the absence slider to preview percentage drops, remaining safe bunk margin, and debarment risks.
+- **Eligibility Recovery Calculator**: Computes the exact number of consecutive classes you must attend to restore eligibility above your college minimum.
+
+### 5. 📋 4-Stage Task Kanban & Continuous Assessment (CA) Score Sync
+- **4-Stage Workflow**: Move academic tasks smoothly across **To Do**, **In Progress**, **Submitted**, and **Graded** stages.
+- **Continuous Assessment (CA) Score Linkage**: Record scores (`scoreObtained` / `maxScore`) and assign tasks directly to CA components (e.g. `CA1 Assignment`), automatically feeding internal marks into the Grade Hub.
+- **Lecture Quick-Add Shortcut**: Add assignments and lab deliverables directly from today's active or upcoming class cards on the Live Hero dashboard.
+
+### 6. 📝 Examination Hub, Allowed Materials & Printable Hall Pass
+- **Allowed Materials Checklist**: Tag required items per exam (e.g. *Scientific Calculator (fx-991EX)*, *Admit Card*, *Student ID*, *Formula Sheet*, *Clear Clipboard*) with one-click preset buttons.
+- **Printable Examination Hall Pass**: Generate clean, printable one-page examination entry cards displaying subject codes, examination halls, sessions, seat numbers, and allowed materials.
+- **Grade Hub Deep Links**: One-click navigation from any exam card straight into the target score predictor in the Academic Performance Hub.
+
+### 7. 🔐 256-Bit AES-GCM Encrypted Backups & Local Rolling Snapshots
+- **Cryptographically Secure Archives (`.asbak`)**: Client-side AES-GCM 256-bit encryption with PBKDF2 key derivation (100,000 iterations) using `window.crypto.subtle`. Export your full profile, schedule, and grade history protected by a custom passphrase.
+- **Local Rolling Snapshots & 1-Click Rollback**: Capture local restore points in both native SQLite desktop and web browser modes. Includes automated daily background snapshots and 1-click rollback.
+
+### 8. 🪪 Mode-Specific Identity & 6-Digit PIN Security
 - **Offline Desktop Mode**: Authenticates exclusively via case-sensitive **Usernames** (`^[a-zA-Z_][a-zA-Z0-9_\.\^-]{5,24}$`). No email address required.
 - **Web Hosted Mode**: Retains standard email-based authentication.
 - **6-Digit Quick Switch Security PIN**: Rapid profile switching on shared library/lab computers protected by a 6-digit PIN keypad with auto-unlock.
 
-### 3. 🗓️ Timetable Examination & Seating Room Overlay
+### 9. 🗓️ Timetable Examination & Seating Room Overlay
 - Visual timetable overlay banner directly on the Daily and Weekly schedule grids.
 - Displays confirmed examination dates, sessions, halls/labs, and assigned desk/seat numbers alongside regular lecture slots.
 
-### 4. 🔄 Day Order Swaps & Schedule Overrides
+### 10. 🔄 Day Order Swaps & Schedule Overrides
 - **Institutional Compensation Days**: Easily switch schedules when your college declares a weekend or holiday as a working day following another day's timetable (e.g. *"Running Tuesday's schedule on Saturday"*).
 - Configure overrides directly from the **Timetable Grid** using the **"Day Swap"** tool.
 - The **Live Lecture Hero** and **Daily Agenda** immediately adapt to the swapped day's classes while preserving the true calendar date.
 
-### 5. ⚪ 3-Way Class Marking & Zero-Penalty Logging
+### 11. ⚪ 3-Way Class Marking & Zero-Penalty Logging
 - Mark classes as **Present**, **Missed / Absent**, or **⚪ Not Conducted**.
 - **Not Conducted** handles sudden half-days, professor absences, strikes, or holidays—logging the event without reducing your safe bunk count or penalizing your percentage.
 
-### 6. ⚖️ Institutional OD / Excused Attendance Policies
+### 12. ⚖️ Institutional OD / Excused Attendance Policies
 Configure how your university handles On-Duty (OD) / Medical Leave in **Profile Settings**:
 - **Exemption Mode** (UGC Standard): Excused classes are omitted from total lectures held, preventing penalties.
 - **Full Credit Mode** (SRM / Manipal / Amity): Excused classes count as both held and attended, boosting attendance.
 - **Course-Level Attendance Bonus**: Award bonus classes ($+N$ classes) or percentage boosts ($+X\%$) for college fests or sports meets.
 
-### 7. 🧮 Interactive "What-If" Bunk Simulator
-- Built into each course card in the **Attendance Calculator**.
-- Drag the **What-If Slider** (0 to 10 future absences) to preview exact percentage drops and see the exact number of consecutive classes required to recover to your target.
-
-### 8. 🎯 Semester Start Date Calibration & Countdown
+### 13. 🎯 Semester Start Date Calibration & Countdown
 - Set your official semester start date during registration or in Settings.
 - If classes have not yet begun, the dashboard displays a live **`Classes Start in X Days`** countdown.
 
-### 9. 🔗 Direct LMS Submission Shortcuts
+### 14. 🔗 Direct LMS Submission Shortcuts
 - Attach assignment submission portal links (Moodle, Blackboard, Google Classroom, Canvas, or Google Drive) directly to tasks.
 - Launch your submission page in 1-click using the **`🔗 Submit on LMS`** button on task cards.
 
-### 10. 🏛️ Multi-Semester History & Academic Vault
+### 15. 🏛️ Multi-Semester History & Academic Vault
 - Complete multi-semester transcript preservation—previous semesters are never overwritten.
 - Store official marksheet PDF / Google Drive links for verified grade records.
 - Track lifetime degree metrics: **Cumulative GPA (CGPA)**, **Total Credits Earned**, and **Average Attendance**.
 
-### 11. 📑 1-Click Timetable PDF Scanner
+### 16. 📑 1-Click Timetable PDF Scanner
 - Upload your college schedule PDF (such as university ERP exports) to extract courses, faculty names, room numbers, and weekly slots in seconds using client-side `pdfjs-dist`.
 
 ---
@@ -296,8 +329,11 @@ npm run desktop:build
 | `POST` | `/api/attendance` | Record class status (`present`, `absent`, `cancelled`) |
 | `POST` | `/api/schedule-overrides` | Set day order override (e.g. running Tuesday on Saturday) |
 | `DELETE` | `/api/schedule-overrides/:id` | Remove a schedule override |
-| `POST` | `/api/exams` | Add exam with syllabus checklists and room details |
-| `POST` | `/api/tasks` | Create task with optional LMS submission link |
+| `POST` | `/api/exams` | Add exam with allowed materials checklist, seat & room details |
+| `POST` | `/api/tasks` | Create task with CA component score sync & LMS submission link |
+| `POST` | `/api/calendar/token` | Retrieve or generate private WebCal subscription token |
+| `POST` | `/api/calendar/token/regenerate` | Invalidate and reissue calendar token |
+| `GET` | `/api/calendar/feed/:token.ics` | Public live WebCal subscription feed (RFC 5545 iCalendar stream) |
 | `POST` | `/api/assessment-schemes` | Save course assessment scheme (rules, CA weightage, MTT/ETT splits) |
 | `POST` | `/api/assessments` | Record or update assessment score, date, room, and seat |
 | `DELETE` | `/api/assessments/:id` | Remove an assessment component |
