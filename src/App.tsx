@@ -773,6 +773,7 @@ export function App() {
     if (!currentUser) return;
     try {
       await apiDeleteAccount(currentUser.id);
+      setSavedProfiles((prev) => prev.filter((p) => p.id !== currentUser.id));
       setCurrentUser(null);
       setState({
         courses: [],
@@ -788,6 +789,44 @@ export function App() {
     } catch (err) {
       console.error('Error deleting account:', err);
       showToast('Failed to delete account. Please try again.', 'error');
+    }
+  };
+
+  // Permanently delete a profile from ProfileSwitcherModal
+  const handleDeleteProfile = async (userId: string) => {
+    try {
+      await apiDeleteAccount(userId);
+      const remainingProfiles = savedProfiles.filter((p) => p.id !== userId);
+      setSavedProfiles(remainingProfiles);
+
+      if (currentUser && currentUser.id === userId) {
+        if (remainingProfiles.length > 0) {
+          const nextUser = remainingProfiles[0];
+          const data = await apiFetchStudentData(nextUser.id);
+          setCurrentUser(nextUser);
+          setState(data);
+          localStorage.setItem(SESSION_KEY, JSON.stringify(nextUser));
+          showToast(`Account deleted. Switched to ${nextUser.name}.`, 'info');
+        } else {
+          setCurrentUser(null);
+          setState({
+            courses: [],
+            timeSlots: [],
+            tasks: [],
+            attendanceRecords: [],
+            theme: 'dark-slate',
+            activeView: 'dashboard',
+          });
+          localStorage.removeItem(SESSION_KEY);
+          setShowProfileSwitcher(false);
+          showToast('Your account and all associated data have been permanently deleted.', 'info');
+        }
+      } else {
+        showToast('Profile deleted successfully.', 'info');
+      }
+    } catch (err) {
+      console.error('Error deleting profile:', err);
+      showToast('Failed to delete profile. Please try again.', 'error');
     }
   };
 
@@ -1375,6 +1414,7 @@ export function App() {
           onClose={() => setShowProfileSwitcher(false)}
           onSwitchUser={handleSwitchUser}
           onAddNewProfile={handleAddNewProfile}
+          onDeleteProfile={handleDeleteProfile}
         />
       )}
 

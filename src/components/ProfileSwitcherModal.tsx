@@ -8,7 +8,9 @@ import {
   Plus, 
   X, 
   ArrowLeft,
-  GraduationCap
+  GraduationCap,
+  Trash2,
+  AlertTriangle
 } from 'lucide-react';
 
 interface ProfileSwitcherModalProps {
@@ -18,6 +20,7 @@ interface ProfileSwitcherModalProps {
   onClose: () => void;
   onSwitchUser: (user: UserAccount) => void;
   onAddNewProfile: () => void;
+  onDeleteProfile?: (userId: string) => Promise<void> | void;
 }
 
 export function ProfileSwitcherModal({
@@ -27,12 +30,15 @@ export function ProfileSwitcherModal({
   onClose,
   onSwitchUser,
   onAddNewProfile,
+  onDeleteProfile,
 }: ProfileSwitcherModalProps) {
   const theme = THEMES[themeKey as ThemeKey] || THEMES['dark-slate'];
 
   // State: 'list' (view all profiles) | 'pin' (enter PIN for selected profile) | 'password' (fallback)
   const [viewState, setViewState] = useState<'list' | 'pin' | 'password'>('list');
   const [selectedUser, setSelectedUser] = useState<UserAccount | null>(null);
+  const [userToDelete, setUserToDelete] = useState<UserAccount | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
@@ -187,17 +193,18 @@ export function ProfileSwitcherModal({
                   .toUpperCase();
 
                 return (
-                  <button
+                  <div
                     key={u.id}
-                    type="button"
-                    onClick={() => handleSelectProfile(u)}
                     className={`w-full p-3.5 rounded-2xl border text-left transition-all flex items-center justify-between group ${
                       isActive 
                         ? 'bg-indigo-600/15 border-indigo-500/40 shadow-sm' 
                         : 'bg-white/[0.03] hover:bg-white/[0.07] border-white/5 hover:border-white/10'
                     }`}
                   >
-                    <div className="flex items-center gap-3 min-w-0">
+                    <div 
+                      onClick={() => handleSelectProfile(u)}
+                      className="flex items-center gap-3 min-w-0 flex-1 cursor-pointer"
+                    >
                       <div className={`w-11 h-11 rounded-2xl flex items-center justify-center font-black text-sm text-white shrink-0 shadow-md ${
                         isActive ? 'bg-gradient-to-tr from-indigo-600 to-indigo-400' : 'bg-gradient-to-tr from-slate-700 to-slate-600 group-hover:from-indigo-600 group-hover:to-indigo-500'
                       }`}>
@@ -225,18 +232,36 @@ export function ProfileSwitcherModal({
                       </div>
                     </div>
 
-                    <div className="shrink-0 pl-2">
+                    <div className="shrink-0 pl-2 flex items-center gap-2">
                       {isActive ? (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold text-emerald-400 bg-emerald-950/40 border border-emerald-500/30">
                           <CheckCircle2 className="w-3 h-3" /> Active
                         </span>
                       ) : (
-                        <span className="text-xs font-semibold text-slate-400 group-hover:text-white transition-colors">
+                        <button
+                          type="button"
+                          onClick={() => handleSelectProfile(u)}
+                          className="px-2.5 py-1 rounded-xl text-xs font-semibold text-slate-400 hover:text-white bg-white/5 hover:bg-white/10 transition-colors"
+                        >
                           Switch →
-                        </span>
+                        </button>
+                      )}
+
+                      {onDeleteProfile && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setUserToDelete(u);
+                          }}
+                          className="p-1.5 rounded-xl text-slate-500 hover:text-rose-400 hover:bg-rose-950/40 transition-colors"
+                          title={`Permanently delete profile for ${u.name}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       )}
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -381,6 +406,58 @@ export function ProfileSwitcherModal({
           </form>
         )}
       </div>
+
+      {/* Delete Profile Confirmation Sub-Modal */}
+      {userToDelete && (
+        <div className="fixed inset-0 z-60 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <div className="w-full max-w-sm rounded-3xl p-6 border border-rose-500/40 shadow-2xl relative bg-slate-950 text-white space-y-4">
+            <div className="w-11 h-11 rounded-2xl bg-rose-500/20 border border-rose-500/30 flex items-center justify-center text-rose-400">
+              <Trash2 className="w-5 h-5" />
+            </div>
+
+            <div>
+              <h4 className="text-base font-bold text-white">
+                Delete Profile: {userToDelete.name}?
+              </h4>
+              <p className="text-xs text-rose-200/80 mt-1 leading-relaxed">
+                This will permanently delete this student account {userToDelete.username ? `(@${userToDelete.username})` : ''} and all its courses, timetable slots, attendance records, tasks, and exams from this computer.
+              </p>
+              <p className="text-[11px] text-rose-400 font-semibold mt-2">
+                ⚠️ This action cannot be undone.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/10">
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setUserToDelete(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white bg-white/5 hover:bg-white/10 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={async () => {
+                  if (!onDeleteProfile || !userToDelete) return;
+                  setIsDeleting(true);
+                  try {
+                    await onDeleteProfile(userToDelete.id);
+                    setUserToDelete(null);
+                  } finally {
+                    setIsDeleting(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-500 shadow-md transition-colors flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {isDeleting ? 'Deleting...' : 'Yes, Delete Profile'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
