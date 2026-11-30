@@ -77,6 +77,8 @@ export function AttendanceCalculator({
   const [simulatedBunks, setSimulatedBunks] = useState<Record<string, number>>({});
   const [showSimulatorModal, setShowSimulatorModal] = useState(false);
 
+  const [editingClassesStart, setEditingClassesStart] = useState(false);
+  const [tempClassesStart, setTempClassesStart] = useState(user.semesterStartDate || '');
   const [editingClassesEnd, setEditingClassesEnd] = useState(false);
   const [tempClassesEnd, setTempClassesEnd] = useState(user.classesEndDate || '');
   const [showBulkMatrix, setShowBulkMatrix] = useState(false);
@@ -147,7 +149,8 @@ export function AttendanceCalculator({
         new Date(),
         user.classesEndDate,
         state.holidays,
-        state.scheduleOverrides
+        state.scheduleOverrides,
+        user.semesterStartDate
       );
       const analysis = calculateAttendance(
         course,
@@ -158,7 +161,7 @@ export function AttendanceCalculator({
       );
       return { course, analysis, remainingClasses };
     });
-  }, [state.courses, state.timeSlots, user.classesEndDate, state.holidays, state.scheduleOverrides, collegeMin, personalGoal]);
+  }, [state.courses, state.timeSlots, user.classesEndDate, user.semesterStartDate, state.holidays, state.scheduleOverrides, collegeMin, personalGoal]);
 
   const debarmentRiskCourses = analyzedCourses.filter(
     (c) => c.analysis.severityLevel === 'debarment_risk' || c.analysis.severityLevel === 'college_warning'
@@ -504,47 +507,100 @@ export function AttendanceCalculator({
             <p className="text-xs text-slate-400">
               Real-time safe bunk thresholds & attendance logs.
             </p>
-            <div className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-lg bg-white/5 border border-white/10 text-slate-300">
-              <span className="text-slate-400">📅 Classes End:</span>
-              {editingClassesEnd ? (
-                <div className="flex items-center gap-1">
-                  <input
-                    type="date"
-                    value={tempClassesEnd}
-                    onChange={(e) => setTempClassesEnd(e.target.value)}
-                    className="px-1.5 py-0.5 bg-black/40 border border-white/20 rounded text-[11px] text-white focus:outline-none"
-                  />
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-lg bg-white/5 border border-white/10 text-slate-300">
+                <span className="text-slate-400">📅 Classes Start:</span>
+                {editingClassesStart ? (
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="date"
+                      value={tempClassesStart}
+                      onChange={(e) => setTempClassesStart(e.target.value)}
+                      className="px-1.5 py-0.5 bg-black/40 border border-white/20 rounded text-[11px] text-white focus:outline-none"
+                    />
+                    <button
+                      onClick={() => {
+                        if (onUpdateUser) {
+                          if (tempClassesStart && user.classesEndDate && user.classesEndDate < tempClassesStart) {
+                            alert('Classes Start Date cannot be later than Classes End Date.');
+                            return;
+                          }
+                          onUpdateUser({ ...user, semesterStartDate: tempClassesStart || undefined });
+                        }
+                        setEditingClassesStart(false);
+                      }}
+                      className="px-2 py-0.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded text-[10px] font-bold"
+                    >
+                      Save
+                    </button>
+                    <button
+                      onClick={() => setEditingClassesStart(false)}
+                      className="text-slate-400 hover:text-white text-[10px]"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ) : (
                   <button
                     onClick={() => {
-                      if (onUpdateUser) {
-                        onUpdateUser({ ...user, classesEndDate: tempClassesEnd || undefined });
-                      }
-                      setEditingClassesEnd(false);
+                      setTempClassesStart(user.semesterStartDate ? user.semesterStartDate.split('T')[0] : '');
+                      setEditingClassesStart(true);
                     }}
-                    className="px-2 py-0.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded text-[10px] font-bold"
+                    className="font-mono font-bold text-indigo-300 hover:underline flex items-center gap-1"
+                    title="Click to change classes start date"
                   >
-                    Save
+                    {user.semesterStartDate ? user.semesterStartDate.split('T')[0] : 'Not set'}
+                    <Edit3 className="w-2.5 h-2.5 text-slate-400" />
                   </button>
+                )}
+              </div>
+
+              <div className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-lg bg-white/5 border border-white/10 text-slate-300">
+                <span className="text-slate-400">📅 Classes End:</span>
+                {editingClassesEnd ? (
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="date"
+                      value={tempClassesEnd}
+                      onChange={(e) => setTempClassesEnd(e.target.value)}
+                      className="px-1.5 py-0.5 bg-black/40 border border-white/20 rounded text-[11px] text-white focus:outline-none"
+                    />
+                    <button
+                      onClick={() => {
+                        if (onUpdateUser) {
+                          if (tempClassesEnd && user.semesterStartDate && tempClassesEnd < user.semesterStartDate.split('T')[0]) {
+                            alert('Classes End Date cannot be earlier than Classes Start Date.');
+                            return;
+                          }
+                          onUpdateUser({ ...user, classesEndDate: tempClassesEnd || undefined });
+                        }
+                        setEditingClassesEnd(false);
+                      }}
+                      className="px-2 py-0.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded text-[10px] font-bold"
+                    >
+                      Save
+                    </button>
+                    <button
+                      onClick={() => setEditingClassesEnd(false)}
+                      className="text-slate-400 hover:text-white text-[10px]"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ) : (
                   <button
-                    onClick={() => setEditingClassesEnd(false)}
-                    className="text-slate-400 hover:text-white text-[10px]"
+                    onClick={() => {
+                      setTempClassesEnd(user.classesEndDate ? user.classesEndDate.split('T')[0] : '');
+                      setEditingClassesEnd(true);
+                    }}
+                    className="font-mono font-bold text-emerald-400 hover:underline flex items-center gap-1"
+                    title="Click to edit exact last date of regular classes (treated as true; ±2–5d shifts update immediately)"
                   >
-                    ✕
+                    {user.classesEndDate ? user.classesEndDate.split('T')[0] : 'Not set'}
+                    <Edit3 className="w-2.5 h-2.5 text-slate-400" />
                   </button>
-                </div>
-              ) : (
-                <button
-                  onClick={() => {
-                    setTempClassesEnd(user.classesEndDate || '');
-                    setEditingClassesEnd(true);
-                  }}
-                  className="font-mono font-bold text-amber-400 hover:underline flex items-center gap-1"
-                  title="Click to edit tentative last date of regular classes"
-                >
-                  {user.classesEndDate || 'Not set'}
-                  <Edit3 className="w-2.5 h-2.5 text-slate-400" />
-                </button>
-              )}
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -604,7 +660,8 @@ export function AttendanceCalculator({
             new Date(),
             user.classesEndDate,
             state.holidays,
-            state.scheduleOverrides
+            state.scheduleOverrides,
+            user.semesterStartDate
           );
           const analysis = calculateAttendance(
             course,

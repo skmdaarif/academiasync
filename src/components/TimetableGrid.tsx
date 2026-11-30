@@ -53,6 +53,7 @@ interface TimetableGridProps {
   onDeleteCourse?: (courseId: string) => void;
   onMarkAttendance: (courseId: string, status: AttendanceStatus, date?: string, note?: string, documentRef?: string, durationMultiplier?: number) => void;
   onDeleteAttendanceRecord?: (recordId: string) => void;
+  onOpenSettings?: () => void;
 }
 
 const PRESET_COLORS = [
@@ -82,6 +83,7 @@ export function TimetableGrid({
   onDeleteCourse,
   onMarkAttendance,
   onDeleteAttendanceRecord,
+  onOpenSettings,
 }: TimetableGridProps) {
   const todayName = getTodayDayName(state.scheduleOverrides);
   const [selectedDay, setSelectedDay] = useState<DayOfWeek>(todayName);
@@ -472,6 +474,14 @@ export function TimetableGrid({
               </p>
             </div>
           </div>
+          {onOpenSettings && (
+            <button
+              onClick={onOpenSettings}
+              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-indigo-200 text-xs font-bold transition-colors shrink-0"
+            >
+              Change Dates
+            </button>
+          )}
         </div>
       )}
 

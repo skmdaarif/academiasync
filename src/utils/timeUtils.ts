@@ -335,7 +335,8 @@ export function getRemainingClassesForCourse(
   fromDate: Date = new Date(),
   classesEndDateStr?: string,
   holidays?: AcademicHoliday[],
-  overrides?: ScheduleOverride[]
+  overrides?: ScheduleOverride[],
+  semesterStartDateStr?: string
 ): number {
   if (!classesEndDateStr) return 0;
   const endDate = new Date(classesEndDateStr + 'T23:59:59');
@@ -362,11 +363,18 @@ export function getRemainingClassesForCourse(
   runner.setHours(0, 0, 0, 0);
   runner.setDate(runner.getDate() + 1); // Start projecting from tomorrow
 
+  if (semesterStartDateStr) {
+    const startAnchor = new Date(semesterStartDateStr + 'T00:00:00');
+    if (!isNaN(startAnchor.getTime()) && startAnchor.getTime() > runner.getTime()) {
+      runner.setTime(startAnchor.getTime());
+    }
+  }
+
   while (runner.getTime() <= endDate.getTime()) {
     const runnerDateStr = getLocalDateString(runner);
     if (!holidayDateSet.has(runnerDateStr)) {
       for (const slot of courseSlots) {
-        if (isSlotActiveOnDate(slot, runner, undefined, overrides)) {
+        if (isSlotActiveOnDate(slot, runner, semesterStartDateStr, overrides)) {
           count++;
         }
       }

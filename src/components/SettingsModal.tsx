@@ -162,10 +162,17 @@ export function SettingsModal({
       }
     }
 
+    if (formData.semesterStartDate && formData.classesEndDate && formData.classesEndDate < formData.semesterStartDate) {
+      alert('Classes End Date cannot be earlier than Classes Start Date.');
+      return;
+    }
+
     const updatedUser: UserAccount = {
       ...formData,
       username: formData.username?.trim() || undefined,
       pin: formData.pin?.trim() || undefined,
+      semesterStartDate: formData.semesterStartDate?.trim() || undefined,
+      classesEndDate: formData.classesEndDate?.trim() || undefined,
       targetCgpa: policyData.targetCgpa,
       gradingScale: policyData.gradingScale,
     };
@@ -376,7 +383,7 @@ export function SettingsModal({
 
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1">
-                Semester Start Date
+                Classes Start Date (Term Start)
               </label>
               <input
                 type="date"
@@ -384,18 +391,27 @@ export function SettingsModal({
                 onChange={(e) => setFormData({ ...formData, semesterStartDate: e.target.value })}
                 className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white focus:outline-none"
               />
+              <p className="text-[10px] text-slate-400 mt-1">
+                Treated as your exact Day 1 class anchor.
+              </p>
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1">
-                Tentative Classes End Date
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-slate-300">
+                  Classes End Date (Teaching Ends)
+                </label>
+                <span className="text-[10px] text-emerald-400 font-mono">Confirmed Date</span>
+              </div>
               <input
                 type="date"
                 value={formData.classesEndDate ? formData.classesEndDate.split('T')[0] : ''}
                 onChange={(e) => setFormData({ ...formData, classesEndDate: e.target.value })}
                 className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white focus:outline-none"
               />
+              <p className="text-[10px] text-slate-400 mt-1">
+                Treated as true (±2–5 day adjustments apply immediately).
+              </p>
             </div>
           </div>
 

@@ -1315,6 +1315,8 @@ export async function apiUpdateProfile(user: UserAccount): Promise<UserAccount> 
         ...user,
         pin: user.pin ?? null,
         username: user.username ?? null,
+        semesterStartDate: user.semesterStartDate ?? null,
+        classesEndDate: user.classesEndDate ?? null,
       }),
     });
     if (res.ok) return await res.json();

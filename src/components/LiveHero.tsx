@@ -33,6 +33,7 @@ interface LiveHeroProps {
   onOpenAddModal: (type: 'slot' | 'task' | 'course') => void;
   onOpenAddTask?: (courseId?: string) => void;
   onOpenHolidays?: () => void;
+  onOpenSettings?: () => void;
 }
 
 export function LiveHero({
@@ -44,6 +45,7 @@ export function LiveHero({
   onOpenAddModal,
   onOpenAddTask,
   onOpenHolidays,
+  onOpenSettings,
 }: LiveHeroProps) {
   const [currentTime, setCurrentTime] = useState(new Date());
   const [notifiedSlots, setNotifiedSlots] = useState<Set<string>>(new Set());
@@ -249,6 +251,14 @@ export function LiveHero({
               </p>
             </div>
           </div>
+          {onOpenSettings && (
+            <button
+              onClick={onOpenSettings}
+              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-indigo-200 text-xs font-bold transition-colors shrink-0"
+            >
+              Change Dates
+            </button>
+          )}
         </div>
       )}
 
@@ -418,7 +428,7 @@ export function LiveHero({
                 <p className="text-xs sm:text-sm mt-1.5 max-w-lg text-slate-300">
                   All regular timetable lectures for this semester have officially wrapped up. Focus on final exam preparation, viva evaluations, and term papers!
                 </p>
-                <div className="mt-4 flex gap-2">
+                <div className="mt-4 flex flex-wrap gap-2">
                   <button
                     onClick={() => onViewChange('exams')}
                     className="px-4 py-2 rounded-xl text-xs font-bold text-white shadow-md transition-all hover:scale-105"
@@ -426,6 +436,14 @@ export function LiveHero({
                   >
                     Open Exam Countdown Hub →
                   </button>
+                  {onOpenSettings && (
+                    <button
+                      onClick={onOpenSettings}
+                      className="px-4 py-2 rounded-xl text-xs font-bold text-slate-200 bg-white/10 hover:bg-white/15 border border-white/10 transition-colors"
+                    >
+                      Adjust Term End Date
+                    </button>
+                  )}
                 </div>
               </div>
             ) : state.courses.length === 0 ? (

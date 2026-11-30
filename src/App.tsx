@@ -1075,6 +1075,7 @@ export function App() {
               onDeleteAttendanceRecord={handleDeleteAttendanceRecord}
               onViewChange={handleViewChange}
               onOpenHolidays={() => setShowHolidayModal(true)}
+              onOpenSettings={() => setShowSettingsModal(true)}
               onOpenAddTask={(courseId) => setAddModalType('task')}
               onOpenAddModal={(type) => {
           if (isViewingHistorical) {
@@ -1122,6 +1123,7 @@ export function App() {
                     onDeleteCourse={handleDeleteCourse}
                     onMarkAttendance={handleMarkAttendance}
                     onDeleteAttendanceRecord={handleDeleteAttendanceRecord}
+                    onOpenSettings={() => setShowSettingsModal(true)}
                   />
                 </div>
 
@@ -1221,6 +1223,7 @@ export function App() {
               onDeleteCourse={handleDeleteCourse}
               onMarkAttendance={handleMarkAttendance}
               onDeleteAttendanceRecord={handleDeleteAttendanceRecord}
+              onOpenSettings={() => setShowSettingsModal(true)}
             />
           </div>
         )}

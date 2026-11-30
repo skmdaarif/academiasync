@@ -721,17 +721,17 @@ export function AuthScreen({ onAuthenticated, sessionExpiredNotice }: AuthScreen
                   />
                 </div>
                 <p className="text-[10px] text-slate-400 mt-1">
-                  Timetable and attendance tracking anchor from this date onwards.
+                  Timetable and attendance tracking anchor from this exact date onward (editable anytime after login).
                 </p>
               </div>
 
-              {/* Tentative Last Date of Regular Classes */}
+              {/* Last Date of Regular Classes */}
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-semibold text-slate-300">
-                    Tentative Last Date of Regular Classes (Teaching Ends)
+                    Classes End Date (Teaching Ends)
                   </label>
-                  <span className="text-[10px] text-amber-400 font-mono">Speculated ±2-5 Days</span>
+                  <span className="text-[10px] text-emerald-400 font-mono">Confirmed Date (±2–5d editable anytime)</span>
                 </div>
                 <div className="relative">
                   <Calendar className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
@@ -743,7 +743,7 @@ export function AuthScreen({ onAuthenticated, sessionExpiredNotice }: AuthScreen
                   />
                 </div>
                 <p className="text-[10px] text-slate-400 mt-1">
-                  When lectures stop for ETT/finals prep (typically 2–3 weeks before official session closes). Used to calculate true remaining lectures and debarment feasibility.
+                  Expected last date of regular classes (±2–5 days variation is normal). Treated as true for exact remaining lectures & debarment math — update anytime after login.
                 </p>
               </div>
 

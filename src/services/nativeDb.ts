@@ -1437,13 +1437,13 @@ export async function nativeUpdateProfile(userId: string, updates: Partial<UserA
     fields.push(`active_semester_number = $${idx++}`);
     params.push(updates.activeSemesterNumber);
   }
-  if (updates.semesterStartDate !== undefined) {
+  if ('semesterStartDate' in updates) {
     fields.push(`semester_start_date = $${idx++}`);
-    params.push(updates.semesterStartDate);
+    params.push(updates.semesterStartDate ? updates.semesterStartDate : null);
   }
-  if (updates.classesEndDate !== undefined) {
+  if ('classesEndDate' in updates) {
     fields.push(`classes_end_date = $${idx++}`);
-    params.push(updates.classesEndDate);
+    params.push(updates.classesEndDate ? updates.classesEndDate : null);
   }
   if (updates.collegeMinAttendance !== undefined) {
     fields.push(`college_min_attendance = $${idx++}`);
