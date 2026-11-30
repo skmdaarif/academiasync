@@ -22,6 +22,7 @@ import {
 
 let dbInstance: any = null;
 let initPromise: Promise<any> | null = null;
+let lastNativeDbError: string | null = null;
 
 /**
  * Returns the native SQLite database instance via @tauri-apps/plugin-sql.
@@ -407,8 +408,10 @@ export async function getNativeDb() {
       await db.execute('CREATE INDEX IF NOT EXISTS idx_snapshots_user ON local_snapshots(user_id);');
 
       dbInstance = db;
+      lastNativeDbError = null;
       return db;
-    } catch (err) {
+    } catch (err: any) {
+      lastNativeDbError = err?.message || String(err);
       console.error('Failed to initialize native SQLite in Tauri:', err);
       return null;
     } finally {
@@ -471,7 +474,7 @@ export async function nativeVerifyUserCredential(
   credential: { pin?: string; password?: string }
 ): Promise<{ success: boolean; error?: string }> {
   const db = await getNativeDb();
-  if (!db) return { success: false, error: 'Database unavailable' };
+  if (!db) return { success: false, error: lastNativeDbError ? `Database unavailable: ${lastNativeDbError}` : 'Database unavailable' };
   try {
     const rows = await db.select('SELECT id, pin, password_hash FROM users WHERE id = $1', [userId]);
     if ((rows as any[]).length === 0) return { success: false, error: 'User not found' };
@@ -499,7 +502,7 @@ export async function nativeVerifyUserCredential(
  */
 export async function nativeSaveUser(user: UserAccount): Promise<void> {
   const db = await getNativeDb();
-  if (!db) return;
+  if (!db) throw new Error(lastNativeDbError ? `Native SQLite unavailable: ${lastNativeDbError}` : 'Native SQLite unavailable');
 
   const minAtt = Number(user.collegeMinAttendance || 75);
   const persGoal = Number(user.personalGoalAttendance || Math.max(85, minAtt));
@@ -569,7 +572,7 @@ export async function nativeSaveUser(user: UserAccount): Promise<void> {
  */
 export async function nativeFetchStudentData(userId: string): Promise<StudentData> {
   const db = await getNativeDb();
-  if (!db) throw new Error('Native SQLite unavailable');
+  if (!db) throw new Error(lastNativeDbError ? `Native SQLite unavailable: ${lastNativeDbError}` : 'Native SQLite unavailable');
 
   // 1. Courses
   const coursesRaw = await db.select(`
@@ -1229,7 +1232,7 @@ export async function nativeUndoAttendance(
 ): Promise<{ deletedRecordId: string | null; updatedCourse: Course }> {
   const db = await getNativeDb();
   if (!db) {
-    throw new Error('Native SQLite unavailable');
+    throw new Error(lastNativeDbError ? `Native SQLite unavailable: ${lastNativeDbError}` : 'Native SQLite unavailable');
   }
 
   const latestRows = await db.select(`
