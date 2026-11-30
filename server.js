@@ -203,6 +203,7 @@ db.exec(`
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
     ca_evaluation_rule TEXT DEFAULT 'all_mandatory',
+    ca_weight_mode TEXT DEFAULT 'equal',
     ca_best_count INTEGER DEFAULT 2,
     ca_weightage_total REAL DEFAULT 25.0,
     mtt_weightage_total REAL DEFAULT 20.0,
@@ -323,6 +324,7 @@ try {
 ensureColumn('users', 'require_pin_on_switch', 'INTEGER DEFAULT 0');
 ensureColumn('users', 'target_cgpa', 'REAL DEFAULT 8.5');
 ensureColumn('users', 'grading_scale', "TEXT DEFAULT '10-point'");
+ensureColumn('course_assessment_schemes', 'ca_weight_mode', "TEXT DEFAULT 'equal'");
 
 console.log('✅ SQLite relational schema, multi-semester tables, exams, calendar tokens & migrations verified.');
 
@@ -679,6 +681,7 @@ function fetchFullStudentData(userId, defaultTheme = 'dark-slate') {
   const assessmentSchemes = db.prepare(`
     SELECT id, user_id as userId, course_id as courseId,
            ca_evaluation_rule as caEvaluationRule,
+           COALESCE(ca_weight_mode, 'equal') as caWeightMode,
            ca_best_count as caBestCount,
            ca_weightage_total as caWeightageTotal,
            mtt_weightage_total as mttWeightageTotal,
@@ -1583,6 +1586,7 @@ app.post('/api/assessment-schemes', requireAuth, (req, res) => {
       id,
       courseId,
       caEvaluationRule,
+      caWeightMode,
       caBestCount,
       caWeightageTotal,
       mttWeightageTotal,
@@ -1599,13 +1603,14 @@ app.post('/api/assessment-schemes', requireAuth, (req, res) => {
 
     db.prepare(`
       INSERT INTO course_assessment_schemes (
-        id, user_id, course_id, ca_evaluation_rule, ca_best_count,
+        id, user_id, course_id, ca_evaluation_rule, ca_weight_mode, ca_best_count,
         ca_weightage_total, mtt_weightage_total, ett_weightage_total,
         attendance_weightage_total, has_separate_theory_practical_mtt,
         has_separate_theory_practical_ett, notes, semester_number
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(user_id, course_id) DO UPDATE SET
         ca_evaluation_rule = excluded.ca_evaluation_rule,
+        ca_weight_mode = excluded.ca_weight_mode,
         ca_best_count = excluded.ca_best_count,
         ca_weightage_total = excluded.ca_weightage_total,
         mtt_weightage_total = excluded.mtt_weightage_total,
@@ -1620,6 +1625,7 @@ app.post('/api/assessment-schemes', requireAuth, (req, res) => {
       userId,
       courseId,
       caEvaluationRule || 'all_mandatory',
+      caWeightMode || 'equal',
       caBestCount || 2,
       caWeightageTotal !== undefined ? Number(caWeightageTotal) : 25,
       mttWeightageTotal !== undefined ? Number(mttWeightageTotal) : 20,
@@ -1634,6 +1640,7 @@ app.post('/api/assessment-schemes', requireAuth, (req, res) => {
     const saved = db.prepare(`
       SELECT id, user_id as userId, course_id as courseId,
              ca_evaluation_rule as caEvaluationRule,
+             COALESCE(ca_weight_mode, 'equal') as caWeightMode,
              ca_best_count as caBestCount,
              ca_weightage_total as caWeightageTotal,
              mtt_weightage_total as mttWeightageTotal,
@@ -3370,11 +3377,11 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
       if (Array.isArray(data.assessmentSchemes)) {
         const insertScheme = db.prepare(`
           INSERT INTO course_assessment_schemes (
-            id, user_id, course_id, ca_evaluation_rule, ca_best_count,
+            id, user_id, course_id, ca_evaluation_rule, ca_weight_mode, ca_best_count,
             ca_weightage_total, mtt_weightage_total, ett_weightage_total,
             attendance_weightage_total, has_separate_theory_practical_mtt,
             has_separate_theory_practical_ett, notes, semester_number
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
         for (const sch of data.assessmentSchemes) {
           const targetCourseId = courseIdMap.get(sch.courseId);
@@ -3386,6 +3393,7 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
             userId,
             targetCourseId,
             sch.caEvaluationRule || 'all_mandatory',
+            sch.caWeightMode || 'equal',
             sch.caBestCount || 2,
             sch.caWeightageTotal ?? 25,
             sch.mttWeightageTotal ?? 20,

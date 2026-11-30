@@ -251,6 +251,7 @@ export async function getNativeDb() {
           user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
           course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
           ca_evaluation_rule TEXT DEFAULT 'all_mandatory',
+          ca_weight_mode TEXT DEFAULT 'equal',
           ca_best_count INTEGER DEFAULT 2,
           ca_weightage_total REAL DEFAULT 25.0,
           mtt_weightage_total REAL DEFAULT 20.0,
@@ -390,6 +391,7 @@ export async function getNativeDb() {
       try { await db.execute('ALTER TABLE tasks ADD COLUMN ca_component_id TEXT;'); } catch {}
       try { await db.execute('ALTER TABLE tasks ADD COLUMN score_obtained REAL;'); } catch {}
       try { await db.execute('ALTER TABLE tasks ADD COLUMN max_score REAL;'); } catch {}
+      try { await db.execute("ALTER TABLE course_assessment_schemes ADD COLUMN ca_weight_mode TEXT DEFAULT 'equal';"); } catch {}
 
       // 14. Local Snapshots Table
       await db.execute(`
@@ -721,6 +723,7 @@ export async function nativeFetchStudentData(userId: string): Promise<StudentDat
   const schemesRaw = await db.select(`
     SELECT id, user_id as userId, course_id as courseId,
            ca_evaluation_rule as caEvaluationRule,
+           COALESCE(ca_weight_mode, 'equal') as caWeightMode,
            ca_best_count as caBestCount,
            ca_weightage_total as caWeightageTotal,
            mtt_weightage_total as mttWeightageTotal,
@@ -1717,13 +1720,14 @@ export async function nativeSaveAssessmentScheme(scheme: CourseAssessmentScheme)
   if (db) {
     await db.execute(`
       INSERT INTO course_assessment_schemes (
-        id, user_id, course_id, ca_evaluation_rule, ca_best_count,
+        id, user_id, course_id, ca_evaluation_rule, ca_weight_mode, ca_best_count,
         ca_weightage_total, mtt_weightage_total, ett_weightage_total,
         attendance_weightage_total, has_separate_theory_practical_mtt,
         has_separate_theory_practical_ett, notes, semester_number
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
       ON CONFLICT(user_id, course_id) DO UPDATE SET
         ca_evaluation_rule = excluded.ca_evaluation_rule,
+        ca_weight_mode = excluded.ca_weight_mode,
         ca_best_count = excluded.ca_best_count,
         ca_weightage_total = excluded.ca_weightage_total,
         mtt_weightage_total = excluded.mtt_weightage_total,
@@ -1735,6 +1739,7 @@ export async function nativeSaveAssessmentScheme(scheme: CourseAssessmentScheme)
         semester_number = excluded.semester_number
     `, [
       id, scheme.userId, scheme.courseId, scheme.caEvaluationRule || 'all_mandatory',
+      scheme.caWeightMode || 'equal',
       scheme.caBestCount || 2, scheme.caWeightageTotal ?? 25, scheme.mttWeightageTotal ?? 20,
       scheme.ettWeightageTotal ?? 50, scheme.attendanceWeightageTotal ?? 5,
       scheme.hasSeparateTheoryPracticalMtt ? 1 : 0, scheme.hasSeparateTheoryPracticalEtt ? 1 : 0,

@@ -11,7 +11,8 @@ import {
   CourseGradeSummary,
   ReverseTargetCalcResult,
   InternalPassingGuardResult,
-  EvaluationRuleType
+  EvaluationRuleType,
+  CaWeightMode
 } from '../types';
 import { calculateEffectiveAttendance, calculateAttendanceMarks } from './attendanceMarks';
 
@@ -53,97 +54,118 @@ export function getGradeForPercentage(
 export function evaluateContinuousAssessments(
   items: AssessmentItem[],
   rule: EvaluationRuleType = 'all_mandatory',
-  bestCount: number = 2
-): { evaluated: EvaluatedComponent[]; totalWeightedScore: number; activeWeightTotal: number } {
+  bestCount: number = 2,
+  caWeightageTotal: number = 25,
+  weightMode: CaWeightMode = 'equal'
+): { evaluated: EvaluatedComponent[]; totalWeightedScore: number; activeWeightTotal: number; allocatedWeightTotal: number } {
   const caItems = items.filter((i) => i.category === 'continuous');
   if (caItems.length === 0) {
-    return { evaluated: [], totalWeightedScore: 0, activeWeightTotal: 0 };
+    return { evaluated: [], totalWeightedScore: 0, activeWeightTotal: 0, allocatedWeightTotal: 0 };
   }
 
-  // Pre-calculate percentage score for each item
+  // Pre-calculate percentage score and base weight for each item
   const mapped = caItems.map((item) => {
     const rawMax = Math.max(1, item.rawMaxMarks || 100);
     const score = item.score !== undefined && item.score !== null ? Math.max(0, item.score) : 0;
     const scorePercentage = (score / rawMax) * 100;
-    const weight = item.weightagePercent || 0;
+    const rawWeight = Math.max(0, item.weightagePercent ?? 0);
     return {
       item,
       scorePercentage,
-      weight,
+      rawWeight,
       isCompulsory: !!item.isCompulsory,
     };
   });
 
-  const evaluated: EvaluatedComponent[] = [];
+  const allocatedWeightTotal = Math.round(mapped.reduce((sum, m) => sum + m.rawWeight, 0) * 100) / 100;
 
-  if (rule === 'all_mandatory' || mapped.length <= bestCount) {
+  type SelectedItem = (typeof mapped)[number] & { isCounted: boolean; dropReason?: string };
+  const selected: SelectedItem[] = [];
+
+  if (rule === 'all_mandatory' || rule === 'weighted_custom' || mapped.length <= bestCount) {
     // Mode 1: All mandatory
     mapped.forEach((m) => {
-      evaluated.push({
-        item: { ...m.item, isDropped: false },
-        scorePercentage: m.scorePercentage,
-        weightedScoreAchieved: (m.scorePercentage / 100) * m.weight,
-        isCounted: true,
-      });
+      selected.push({ ...m, isCounted: true });
     });
   } else if (rule === 'hybrid_conditional') {
     // Mode 3: Compulsory items locked in + Best K of remaining
     const compulsory = mapped.filter((m) => m.isCompulsory);
     const nonCompulsory = mapped.filter((m) => !m.isCompulsory);
 
-    // Lock in compulsory items
     compulsory.forEach((m) => {
-      evaluated.push({
-        item: { ...m.item, isDropped: false },
-        scorePercentage: m.scorePercentage,
-        weightedScoreAchieved: (m.scorePercentage / 100) * m.weight,
-        isCounted: true,
-      });
+      selected.push({ ...m, isCounted: true });
     });
 
-    // Sort non-compulsory by percentage descending
-    const sortedRemaining = [...nonCompulsory].sort((a, b) => b.scorePercentage - a.scorePercentage);
+    const sortedRemaining = [...nonCompulsory].sort(
+      (a, b) => (b.scorePercentage - a.scorePercentage) || (b.rawWeight - a.rawWeight)
+    );
     const remainingSlots = Math.max(1, bestCount - compulsory.length);
 
     sortedRemaining.forEach((m, idx) => {
       const isCounted = idx < remainingSlots;
-      evaluated.push({
-        item: { ...m.item, isDropped: !isCounted },
-        scorePercentage: m.scorePercentage,
-        weightedScoreAchieved: isCounted ? (m.scorePercentage / 100) * m.weight : 0,
+      selected.push({
+        ...m,
         isCounted,
         dropReason: isCounted ? undefined : 'Excluded by Best of Remaining rule',
       });
     });
   } else {
     // Mode 2: Standard Best N of M
-    const sorted = [...mapped].sort((a, b) => b.scorePercentage - a.scorePercentage);
+    const sorted = [...mapped].sort(
+      (a, b) => (b.scorePercentage - a.scorePercentage) || (b.rawWeight - a.rawWeight)
+    );
     sorted.forEach((m, idx) => {
       const isCounted = idx < bestCount;
-      evaluated.push({
-        item: { ...m.item, isDropped: !isCounted },
-        scorePercentage: m.scorePercentage,
-        weightedScoreAchieved: isCounted ? (m.scorePercentage / 100) * m.weight : 0,
+      selected.push({
+        ...m,
         isCounted,
         dropReason: isCounted ? undefined : `Excluded by Best ${bestCount} of ${mapped.length} rule`,
       });
     });
   }
 
-  // Calculate totals for counted items
-  let totalWeightedScore = 0;
-  let activeWeightTotal = 0;
-  evaluated.forEach((e) => {
-    if (e.isCounted) {
-      totalWeightedScore += e.weightedScoreAchieved;
-      activeWeightTotal += e.item.weightagePercent || 0;
+  // Assign effective weights according to equal vs custom distribution
+  const counted = selected.filter((s) => s.isCounted);
+  const hasDropped = selected.some((s) => !s.isCounted);
+  const countedRawSum = counted.reduce((sum, s) => sum + s.rawWeight, 0);
+
+  let rawTotalWeightedScore = 0;
+  let rawActiveWeightTotal = 0;
+
+  const evaluated: EvaluatedComponent[] = selected.map((s) => {
+    let effectiveWeight = 0;
+    if (s.isCounted) {
+      if (weightMode === 'equal') {
+        effectiveWeight = counted.length > 0 ? caWeightageTotal / counted.length : 0;
+      } else if (hasDropped && countedRawSum > 0 && caWeightageTotal > 0) {
+        // When Best-N / Hybrid drops a CA under custom weights, scale kept weights to fill caWeightageTotal
+        effectiveWeight = s.rawWeight * (caWeightageTotal / countedRawSum);
+      } else {
+        effectiveWeight = s.rawWeight;
+      }
     }
+
+    const weightedScore = s.isCounted ? (s.scorePercentage / 100) * effectiveWeight : 0;
+    if (s.isCounted) {
+      rawTotalWeightedScore += weightedScore;
+      rawActiveWeightTotal += effectiveWeight;
+    }
+
+    return {
+      item: { ...s.item, isDropped: !s.isCounted },
+      scorePercentage: s.scorePercentage,
+      effectiveWeightage: Math.round(effectiveWeight * 100) / 100,
+      weightedScoreAchieved: Math.round(weightedScore * 100) / 100,
+      isCounted: s.isCounted,
+      dropReason: s.dropReason,
+    };
   });
 
   return {
     evaluated,
-    totalWeightedScore: Math.round(totalWeightedScore * 100) / 100,
-    activeWeightTotal,
+    totalWeightedScore: Math.round(rawTotalWeightedScore * 100) / 100,
+    activeWeightTotal: Math.round(rawActiveWeightTotal * 100) / 100,
+    allocatedWeightTotal,
   };
 }
 
@@ -201,23 +223,34 @@ export function calculateCourseGradeSummary(
   const attendanceRes = calculateEffectiveAttendance(course);
   const marksRes = calculateAttendanceMarks(attendanceRes.effectivePct, policy);
   
+  const caWeightTotal = scheme.caWeightageTotal ?? 25;
+  const caWeightMode: CaWeightMode = scheme.caWeightMode || 'equal';
+  const mttWeightTotal = scheme.mttWeightageTotal ?? 20;
+  const ettWeightTotal = scheme.ettWeightageTotal ?? 50;
+
   // Normalized attendance score to match attendanceWeightageTotal
-  const attendanceWeight = scheme.attendanceWeightageTotal || 5;
+  const attendanceWeight = scheme.attendanceWeightageTotal ?? 5;
   const attendanceScoreAchieved = marksRes.maxMarks > 0
     ? (marksRes.marksAwarded / marksRes.maxMarks) * attendanceWeight
     : 0;
 
   // 2. Continuous Assessments (CAs)
-  const caRes = evaluateContinuousAssessments(items, scheme.caEvaluationRule, scheme.caBestCount || 2);
+  const caRes = evaluateContinuousAssessments(
+    items,
+    scheme.caEvaluationRule,
+    scheme.caBestCount || 2,
+    caWeightTotal,
+    caWeightMode
+  );
 
   // 3. Mid-Terms (MTTs) - Theory / Practical
-  const mttRes = evaluateExamGroup(items, 'mid', scheme.mttWeightageTotal || 20);
+  const mttRes = evaluateExamGroup(items, 'mid', mttWeightTotal);
 
   // 4. End-Terms (ETTs) - Theory / Practical
-  const ettRes = evaluateExamGroup(items, 'end', scheme.ettWeightageTotal || 50);
+  const ettRes = evaluateExamGroup(items, 'end', ettWeightTotal);
 
   // 5. Internals Evaluation (CAs + MTT + Attendance)
-  const totalInternalWeight = (scheme.caWeightageTotal || 25) + (scheme.mttWeightageTotal || 20) + attendanceWeight;
+  const totalInternalWeight = caWeightTotal + mttWeightTotal + attendanceWeight;
   const currentInternalScore = caRes.totalWeightedScore + mttRes.scoreAchieved + attendanceScoreAchieved;
   const currentInternalScorePct = totalInternalWeight > 0 ? (currentInternalScore / totalInternalWeight) * 100 : 100;
 
@@ -226,14 +259,21 @@ export function calculateCourseGradeSummary(
   // 6. Overall Course Totals
   const totalCourseScoreAchieved = Math.round((currentInternalScore + ettRes.scoreAchieved) * 100) / 100;
 
-  // Calculate weight of declared components
-  let declaredWeight = attendanceWeight + (scheme.caWeightageTotal || 25);
+  // Calculate weight of declared components (count only scored CAs so pending CAs don't deflate projection)
+  const scoredCaWeight = caRes.evaluated.reduce((sum, comp) => {
+    if (!comp.isCounted) return sum;
+    const hasScore = comp.item.score !== undefined && comp.item.score !== null;
+    return hasScore ? sum + (comp.effectiveWeightage ?? comp.item.weightagePercent ?? 0) : sum;
+  }, 0);
+
+  let declaredWeight = attendanceWeight + scoredCaWeight;
   if (mttRes.evaluated.some((e) => e.item.status === 'declared' || e.item.score !== undefined)) {
-    declaredWeight += scheme.mttWeightageTotal || 20;
+    declaredWeight += mttWeightTotal;
   }
   if (ettRes.evaluated.some((e) => e.item.status === 'declared' || e.item.score !== undefined)) {
-    declaredWeight += scheme.ettWeightageTotal || 50;
+    declaredWeight += ettWeightTotal;
   }
+  declaredWeight = Math.round(declaredWeight * 100) / 100;
 
   // Projected overall percentage
   const projectedPercentage = declaredWeight > 0
@@ -250,13 +290,16 @@ export function calculateCourseGradeSummary(
     attendanceMaxMarks: marksRes.maxMarks,
     caEvaluatedItems: caRes.evaluated,
     caScoreAchieved: caRes.totalWeightedScore,
-    caWeightageTotal: scheme.caWeightageTotal || 25,
+    caWeightageTotal: caWeightTotal,
+    caWeightMode,
+    allocatedCaWeightTotal: caRes.allocatedWeightTotal,
+    countedCaWeightTotal: caRes.activeWeightTotal,
     mttEvaluatedItems: mttRes.evaluated,
     mttScoreAchieved: mttRes.scoreAchieved,
-    mttWeightageTotal: scheme.mttWeightageTotal || 20,
+    mttWeightageTotal: mttWeightTotal,
     ettEvaluatedItems: ettRes.evaluated,
     ettScoreAchieved: ettRes.scoreAchieved,
-    ettWeightageTotal: scheme.ettWeightageTotal || 50,
+    ettWeightageTotal: ettWeightTotal,
     currentInternalScorePct: Math.round(currentInternalScorePct * 100) / 100,
     isEligibleForFinals,
     totalCourseScoreAchieved,

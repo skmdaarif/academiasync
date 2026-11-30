@@ -283,6 +283,28 @@ db.exec(`
     task_count INTEGER DEFAULT 0,
     created_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS course_assessment_schemes (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    course_id TEXT NOT NULL,
+    ca_evaluation_rule TEXT DEFAULT 'all_mandatory',
+    ca_weight_mode TEXT DEFAULT 'equal',
+    ca_best_count INTEGER DEFAULT 2,
+    ca_weightage_total REAL DEFAULT 25.0
+  );
+
+  CREATE TABLE IF NOT EXISTS assessment_items (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    course_id TEXT NOT NULL,
+    scheme_id TEXT,
+    category TEXT NOT NULL,
+    custom_title TEXT NOT NULL,
+    raw_max_marks REAL DEFAULT 30.0,
+    score REAL,
+    weightage_percent REAL DEFAULT 12.5
+  );
 `);
 
 const userId = 'usr_test_123';
@@ -350,7 +372,29 @@ db.prepare('INSERT INTO users (id, name, email, username, pin) VALUES (?, ?, ?, 
 const userAuth = db.prepare('SELECT pin FROM users WHERE id = ?').get(userId);
 assert.strictEqual(userAuth.pin, '928174');
 assert.notStrictEqual(userAuth.pin, '000000', 'Invalid PIN must be rejected');
-console.log('  ✓ PIN and security authorization credentials verified\n');
+console.log('  ✓ PIN and security authorization credentials verified');
+
+// Custom CA Weightage Distribution Scheme & Items Persistence
+db.prepare(`
+  INSERT INTO course_assessment_schemes (id, user_id, course_id, ca_evaluation_rule, ca_weight_mode, ca_best_count, ca_weightage_total)
+  VALUES (?, ?, ?, ?, ?, ?, ?)
+`).run('sch_1', userId, 'c1', 'all_mandatory', 'custom', 2, 25.0);
+
+db.prepare(`
+  INSERT INTO assessment_items (id, user_id, course_id, scheme_id, category, custom_title, raw_max_marks, score, weightage_percent)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?, ?)
+`).run(
+  'ca_1', userId, 'c1', 'sch_1', 'continuous', 'CA 1', 30, 24, 10,
+  'ca_2', userId, 'c1', 'sch_1', 'continuous', 'CA 2', 20, 18, 10,
+  'ca_3', userId, 'c1', 'sch_1', 'continuous', 'CA 3', 10, 6, 5
+);
+
+const retrievedScheme = db.prepare('SELECT ca_weight_mode, ca_weightage_total FROM course_assessment_schemes WHERE id = ?').get('sch_1');
+const retrievedCaWeights = db.prepare('SELECT weightage_percent FROM assessment_items WHERE scheme_id = ? ORDER BY custom_title ASC').all('sch_1');
+assert.strictEqual(retrievedScheme.ca_weight_mode, 'custom');
+assert.strictEqual(retrievedScheme.ca_weightage_total, 25.0);
+assert.deepStrictEqual(retrievedCaWeights.map((r) => r.weightage_percent), [10, 10, 5]);
+console.log('  ✓ Custom per-CA weightage scheme (10 + 10 + 5 = 25) persistence verified\n');
 
 db.close();
 if (fs.existsSync(testDbPath)) fs.unlinkSync(testDbPath);

@@ -300,12 +300,14 @@ export const DEFAULT_ATTENDANCE_POLICY: UserAttendancePolicy = {
 export type AssessmentCategory = 'continuous' | 'mid' | 'end' | 'attendance' | 'other';
 export type ExamComponentTag = 'theory' | 'practical' | 'viva' | 'project' | 'general';
 export type EvaluationRuleType = 'all_mandatory' | 'best_n_of_m' | 'hybrid_conditional' | 'weighted_custom';
+export type CaWeightMode = 'equal' | 'custom';
 
 export interface CourseAssessmentScheme {
   id: string;
   courseId: string;
   userId?: string;
   caEvaluationRule: EvaluationRuleType; // 'all_mandatory' | 'best_n_of_m' | 'hybrid_conditional'
+  caWeightMode?: CaWeightMode; // 'equal' (linear division) | 'custom' (explicit per-CA weights)
   caBestCount?: number; // e.g. 2 for "Best 2 of 3"
   caWeightageTotal: number; // e.g. 25 (%)
   mttWeightageTotal: number; // e.g. 20 (%)
@@ -345,6 +347,7 @@ export interface EvaluatedComponent {
   item: AssessmentItem;
   scorePercentage: number;
   weightedScoreAchieved: number;
+  effectiveWeightage?: number;
   isCounted: boolean;
   dropReason?: string;
 }
@@ -358,6 +361,9 @@ export interface CourseGradeSummary {
   caEvaluatedItems: EvaluatedComponent[];
   caScoreAchieved: number; // out of caWeightageTotal
   caWeightageTotal: number;
+  caWeightMode?: CaWeightMode;
+  allocatedCaWeightTotal?: number;
+  countedCaWeightTotal?: number;
   mttEvaluatedItems: EvaluatedComponent[];
   mttScoreAchieved: number; // out of mttWeightageTotal
   mttWeightageTotal: number;

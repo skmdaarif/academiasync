@@ -6,6 +6,7 @@ import {
   CourseAssessmentScheme,
   AssessmentItem,
   EvaluationRuleType,
+  CaWeightMode,
   ExamComponentTag,
   DEFAULT_ATTENDANCE_POLICY
 } from '../types';
@@ -83,6 +84,7 @@ export function AcademicPerformanceHub({
     ett: number;
     att: number;
     rule: EvaluationRuleType;
+    weightMode: CaWeightMode;
     bestCount: number;
   }>({
     ca: 25,
@@ -90,6 +92,7 @@ export function AcademicPerformanceHub({
     ett: 50,
     att: 5,
     rule: 'all_mandatory',
+    weightMode: 'equal',
     bestCount: 2,
   });
 
@@ -109,6 +112,7 @@ export function AcademicPerformanceHub({
         courseId: course.id,
         userId: user.id,
         caEvaluationRule: 'all_mandatory',
+        caWeightMode: 'equal',
         caBestCount: 2,
         caWeightageTotal: 25,
         mttWeightageTotal: 20,
@@ -151,6 +155,7 @@ export function AcademicPerformanceHub({
       ett: activeScheme?.ettWeightageTotal ?? 50,
       att: activeScheme?.attendanceWeightageTotal ?? 5,
       rule: activeScheme?.caEvaluationRule || 'all_mandatory',
+      weightMode: activeScheme?.caWeightMode || 'equal',
       bestCount: activeScheme?.caBestCount || 2,
     });
     setIsEditingScheme(true);
@@ -163,6 +168,7 @@ export function AcademicPerformanceHub({
       userId: user.id,
       courseId: activeCourse.id,
       caEvaluationRule: schemeWeights.rule,
+      caWeightMode: schemeWeights.weightMode,
       caBestCount: schemeWeights.bestCount,
       caWeightageTotal: Number(schemeWeights.ca),
       mttWeightageTotal: Number(schemeWeights.mtt),
@@ -171,6 +177,100 @@ export function AcademicPerformanceHub({
       semesterNumber: activeCourse.semesterNumber || 1,
     });
     setIsEditingScheme(false);
+  };
+
+  const handleDistributeCaWeightsEqually = async () => {
+    if (!activeCourse || !activeSummary) return;
+    const caItems = activeAssessments.filter((a) => a.category === 'continuous');
+    if (caItems.length === 0) return;
+
+    const caTotal = activeSummary.caWeightageTotal;
+    const count = caItems.length;
+    const base = Math.round((caTotal / count) * 100) / 100;
+
+    await Promise.all(
+      caItems.map((item, idx) => {
+        const wt =
+          idx === count - 1
+            ? Math.round((caTotal - base * (count - 1)) * 100) / 100
+            : base;
+        return onSaveAssessmentItem({
+          ...item,
+          weightagePercent: Math.max(0, wt),
+        });
+      })
+    );
+  };
+
+  const handleSwitchCaWeightMode = async (mode: CaWeightMode) => {
+    if (!activeCourse || !activeSummary) return;
+    const caTotal = activeScheme?.caWeightageTotal ?? 25;
+
+    await onSaveAssessmentScheme({
+      id: activeScheme?.id || `sch_${Date.now()}`,
+      userId: user.id,
+      courseId: activeCourse.id,
+      caEvaluationRule: activeScheme?.caEvaluationRule || 'all_mandatory',
+      caWeightMode: mode,
+      caBestCount: activeScheme?.caBestCount || 2,
+      caWeightageTotal: caTotal,
+      mttWeightageTotal: activeScheme?.mttWeightageTotal ?? 20,
+      ettWeightageTotal: activeScheme?.ettWeightageTotal ?? 50,
+      attendanceWeightageTotal: activeScheme?.attendanceWeightageTotal ?? 5,
+      semesterNumber: activeCourse.semesterNumber || 1,
+    });
+
+    // When entering custom mode, initialize legacy default weights linearly if they didn't sum to caTotal
+    if (mode === 'custom') {
+      const caItems = activeAssessments.filter((a) => a.category === 'continuous');
+      const allocated = activeSummary.allocatedCaWeightTotal ?? 0;
+      if (caItems.length > 0 && Math.abs(allocated - caTotal) > 0.05) {
+        const count = caItems.length;
+        const base = Math.round((caTotal / count) * 100) / 100;
+        await Promise.all(
+          caItems.map((item, idx) => {
+            const wt =
+              idx === count - 1
+                ? Math.round((caTotal - base * (count - 1)) * 100) / 100
+                : base;
+            return onSaveAssessmentItem({
+              ...item,
+              weightagePercent: Math.max(0, wt),
+            });
+          })
+        );
+      }
+      setEditingItem((prev) => {
+        if (!prev || prev.category !== 'continuous') return prev;
+        const count = Math.max(1, caItems.length + (prev.id ? 0 : 1));
+        const fallbackWt = Math.round((caTotal / count) * 100) / 100;
+        return {
+          ...prev,
+          weightagePercent:
+            prev.weightagePercent !== undefined && Math.abs(allocated - caTotal) <= 0.05
+              ? prev.weightagePercent
+              : fallbackWt,
+        };
+      });
+    }
+  };
+
+  const handleOpenNewCaModal = () => {
+    if (!activeSummary) return;
+    const caTotal = activeSummary.caWeightageTotal;
+    const existingCount = activeSummary.caEvaluatedItems.length;
+    const weightMode = activeSummary.caWeightMode || 'equal';
+    const defaultWeight =
+      weightMode === 'custom'
+        ? Math.max(0, Math.round((caTotal - (activeSummary.allocatedCaWeightTotal ?? 0)) * 100) / 100)
+        : Math.round((caTotal / (existingCount + 1)) * 100) / 100;
+
+    setEditingItem({
+      category: 'continuous',
+      customTitle: `CA ${existingCount + 1}`,
+      rawMaxMarks: 30,
+      weightagePercent: defaultWeight,
+    });
   };
 
   const handleSaveAssessment = async (e: React.FormEvent) => {
@@ -186,8 +286,16 @@ export function AcademicPerformanceHub({
       customTitle: (editingItem.customTitle || 'Assessment').trim(),
       componentTag: editingItem.componentTag || 'general',
       rawMaxMarks: Number(editingItem.rawMaxMarks) || 30,
-      score: editingItem.score !== undefined && editingItem.score !== null ? Number(editingItem.score) : undefined,
-      weightagePercent: editingItem.weightagePercent !== undefined ? Number(editingItem.weightagePercent) : undefined,
+      score:
+        editingItem.score !== undefined && editingItem.score !== null && !Number.isNaN(Number(editingItem.score))
+          ? Number(editingItem.score)
+          : undefined,
+      weightagePercent:
+        editingItem.weightagePercent !== undefined &&
+        editingItem.weightagePercent !== null &&
+        !Number.isNaN(Number(editingItem.weightagePercent))
+          ? Number(editingItem.weightagePercent)
+          : undefined,
       isCompulsory: Boolean(editingItem.isCompulsory),
       examDate: editingItem.examDate || undefined,
       startTime: editingItem.startTime || undefined,
@@ -464,7 +572,7 @@ export function AcademicPerformanceHub({
               </div>
 
               {/* Evaluation Rule Banner */}
-              <div className="mt-3 p-3 rounded-2xl bg-white/5 border border-white/5 flex items-center justify-between text-xs">
+              <div className="mt-3 p-3 rounded-2xl bg-white/5 border border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
                 <div>
                   <span className="font-semibold text-slate-300">Continuous Assessment Rule: </span>
                   <span className="text-indigo-400 font-bold uppercase">
@@ -473,6 +581,9 @@ export function AcademicPerformanceHub({
                       : activeScheme?.caEvaluationRule === 'hybrid_conditional'
                       ? `Hybrid Conditional (Compulsory + Best of Remaining)`
                       : 'All CAs Mandatory'}
+                  </span>
+                  <span className="text-slate-400 ml-1.5">
+                    • {activeSummary.caWeightMode === 'custom' ? 'Custom Per-CA Weights' : 'Linear / Equal Split'}
                   </span>
                 </div>
                 <div className="text-[11px] text-slate-400 font-mono">
@@ -490,14 +601,14 @@ export function AcademicPerformanceHub({
                 <div>
                   <h3 className="text-base font-bold text-white flex items-center gap-2">
                     <FileText className="w-4 h-4 text-indigo-400" />
-                    Continuous Assessments ({activeSummary.caWeightageTotal}% Weight)
+                    Continuous Assessments ({activeSummary.caScoreAchieved.toFixed(1).replace(/\.0$/, '')} / {activeSummary.caWeightageTotal} Marks)
                   </h3>
                   <p className="text-xs text-slate-400">
                     User-labeled quizzes, term projects, assignments, and presentations.
                   </p>
                 </div>
                 <button
-                  onClick={() => setEditingItem({ category: 'continuous', customTitle: `CA ${activeSummary.caEvaluatedItems.length + 1}`, rawMaxMarks: 30, weightagePercent: 12.5 })}
+                  onClick={handleOpenNewCaModal}
                   className="px-3 py-1.5 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 transition-colors flex items-center gap-1.5 shadow-sm"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -505,13 +616,82 @@ export function AcademicPerformanceHub({
                 </button>
               </div>
 
+              {/* Weight Distribution Status Strip */}
+              {activeSummary.caEvaluatedItems.length > 0 && (() => {
+                const isCustom = activeSummary.caWeightMode === 'custom';
+                const caTotal = activeSummary.caWeightageTotal;
+                const allocated = activeSummary.allocatedCaWeightTotal ?? 0;
+                const diff = Math.round((allocated - caTotal) * 100) / 100;
+                const isBalanced = Math.abs(diff) < 0.05;
+                const countedItems = activeSummary.caEvaluatedItems.filter((c) => c.isCounted);
+                const linearShare = countedItems.length > 0 ? Math.round((caTotal / countedItems.length) * 100) / 100 : caTotal;
+
+                return (
+                  <div className={`mb-3 px-3 py-2 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                    isCustom
+                      ? isBalanced
+                        ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-300'
+                        : diff < 0
+                        ? 'bg-amber-500/10 border-amber-500/25 text-amber-300'
+                        : 'bg-rose-500/10 border-rose-500/25 text-rose-300'
+                      : 'bg-white/[0.03] border-white/10 text-slate-300'
+                  }`}>
+                    {isCustom ? (
+                      <>
+                        <span>
+                          Custom CA Weights: <strong className="font-mono">{allocated} / {caTotal}</strong> marks allocated
+                          {!isBalanced && (diff < 0 ? ` (${Math.abs(diff)} remaining)` : ` (+${diff} over target)`)}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={handleDistributeCaWeightsEqually}
+                            className="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 text-white font-semibold transition-colors"
+                          >
+                            Split Equally
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSwitchCaWeightMode('equal')}
+                            className="px-2 py-0.5 rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 font-semibold transition-colors"
+                          >
+                            Use Linear Mode
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <span>
+                          Linear Split Active: Each counted CA carries <strong className="font-mono text-indigo-300">{linearShare}</strong> marks ({caTotal} ÷ {countedItems.length})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleSwitchCaWeightMode('custom')}
+                          className="px-2 py-0.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 font-semibold transition-colors"
+                        >
+                          Customize Per-CA Weights
+                        </button>
+                      </>
+                    )}
+                  </div>
+                );
+              })()}
+
               {activeSummary.caEvaluatedItems.length === 0 ? (
                 <div className="p-6 rounded-2xl bg-white/5 border border-white/5 text-center text-xs text-slate-400">
                   No continuous assessments recorded yet. Click "Add Assessment" to record CA 1, quizzes, or term projects.
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {activeSummary.caEvaluatedItems.map((comp) => (
+                  {activeSummary.caEvaluatedItems.map((comp) => {
+                    const effWt = comp.effectiveWeightage ?? comp.item.weightagePercent ?? 0;
+                    const baseWt = comp.item.weightagePercent ?? effWt;
+                    const showBaseDiff =
+                      activeSummary.caWeightMode === 'custom' &&
+                      comp.isCounted &&
+                      Math.abs(baseWt - effWt) > 0.05;
+
+                    return (
                     <div
                       key={comp.item.id}
                       className={`p-3.5 rounded-2xl border transition-all flex items-center justify-between ${
@@ -545,7 +725,8 @@ export function AcademicPerformanceHub({
                             </span>
                           </div>
                           <p className="text-xs text-slate-400 mt-0.5">
-                            {comp.item.examDate ? `Conducted on ${comp.item.examDate}` : 'Continuous Assessment'} • Max: {comp.item.rawMaxMarks}
+                            {comp.item.examDate ? `Conducted on ${comp.item.examDate}` : 'Continuous Assessment'} • Max: {comp.item.rawMaxMarks} • Weight: {comp.isCounted ? `${effWt} marks` : `0 marks (base ${baseWt})`}
+                            {showBaseDiff ? ` (base ${baseWt})` : ''}
                           </p>
                         </div>
                       </div>
@@ -556,7 +737,7 @@ export function AcademicPerformanceHub({
                             {comp.item.score !== undefined ? `${comp.item.score} / ${comp.item.rawMaxMarks}` : 'Pending'}
                           </div>
                           <div className="text-[10px] text-slate-400 font-mono">
-                            {comp.scorePercentage.toFixed(1)}% ({comp.weightedScoreAchieved.toFixed(1)}% wt)
+                            {comp.scorePercentage.toFixed(1)}% ({comp.weightedScoreAchieved.toFixed(2).replace(/\.00$/, '')} / {effWt} wt)
                           </div>
                         </div>
 
@@ -576,7 +757,8 @@ export function AcademicPerformanceHub({
                         </div>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -943,6 +1125,40 @@ export function AcademicPerformanceHub({
                 </div>
               )}
 
+              {/* Continuous Assessment Weight Distribution */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                  CA Weightage Division Across Assessments
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSchemeWeights({ ...schemeWeights, weightMode: 'equal' })}
+                    className={`p-2.5 rounded-xl text-xs font-bold border transition-all text-left ${
+                      schemeWeights.weightMode === 'equal'
+                        ? 'bg-indigo-500/20 text-indigo-200 border-indigo-500/40'
+                        : 'bg-white/5 text-slate-400 border-white/5'
+                    }`}
+                  >
+                    <div>Equal / Linear Split</div>
+                    <div className="text-[10px] opacity-70 font-normal">e.g. 30 marks ÷ 3 CAs = 10 each</div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSchemeWeights({ ...schemeWeights, weightMode: 'custom' })}
+                    className={`p-2.5 rounded-xl text-xs font-bold border transition-all text-left ${
+                      schemeWeights.weightMode === 'custom'
+                        ? 'bg-indigo-500/20 text-indigo-200 border-indigo-500/40'
+                        : 'bg-white/5 text-slate-400 border-white/5'
+                    }`}
+                  >
+                    <div>Custom Per-CA Weights</div>
+                    <div className="text-[10px] opacity-70 font-normal">e.g. 10 + 10 + 5 = 25 marks</div>
+                  </button>
+                </div>
+              </div>
+
               {/* Weight Distribution Grid */}
               <div>
                 <label className="block text-xs font-semibold text-slate-300 mb-2">
@@ -1101,7 +1317,7 @@ export function AcademicPerformanceHub({
                     min="0"
                     placeholder="Marks (leave blank if pending)"
                     value={editingItem.score !== undefined ? editingItem.score : ''}
-                    onChange={(e) => setEditingItem({ ...editingItem, score: e.target.value ? parseFloat(e.target.value) : undefined })}
+                    onChange={(e) => setEditingItem({ ...editingItem, score: e.target.value !== '' ? parseFloat(e.target.value) : undefined })}
                     className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white font-mono text-xs focus:outline-none"
                   />
                 </div>
@@ -1122,17 +1338,80 @@ export function AcademicPerformanceHub({
                 </div>
               </div>
 
-              {editingItem.category === 'continuous' && (
-                <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-300 pt-1 select-none">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(editingItem.isCompulsory)}
-                    onChange={(e) => setEditingItem({ ...editingItem, isCompulsory: e.target.checked })}
-                    className="rounded border-white/20 bg-white/5 text-indigo-500 focus:ring-0"
-                  />
-                  <span>Mark as Compulsory Assessment (cannot be dropped by Best N rule)</span>
-                </label>
-              )}
+              {editingItem.category === 'continuous' && activeSummary && (() => {
+                const caTotal = activeSummary.caWeightageTotal;
+                const isCustom = activeSummary.caWeightMode === 'custom';
+                const otherAllocated = activeSummary.caEvaluatedItems
+                  .filter((c) => c.item.id !== editingItem.id)
+                  .reduce((sum, c) => sum + (c.item.weightagePercent ?? 0), 0);
+                const currentEntered = editingItem.weightagePercent ?? 0;
+                const projectedAllocated = Math.round((otherAllocated + currentEntered) * 100) / 100;
+                const existingCount = activeSummary.caEvaluatedItems.length + (editingItem.id ? 0 : 1);
+                const autoShare = Math.round((caTotal / Math.max(1, existingCount)) * 100) / 100;
+
+                return (
+                  <div className="p-3 rounded-2xl bg-white/[0.04] border border-white/10 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-semibold text-slate-200">
+                        CA Weightage (Marks out of {caTotal})
+                      </label>
+                      {!isCustom && (
+                        <button
+                          type="button"
+                          onClick={() => handleSwitchCaWeightMode('custom')}
+                          className="text-[11px] font-semibold text-indigo-300 hover:text-indigo-200 underline"
+                        >
+                          Switch to Custom Weights
+                        </button>
+                      )}
+                    </div>
+
+                    {isCustom ? (
+                      <>
+                        <input
+                          type="number"
+                          step="0.5"
+                          min="0"
+                          max={caTotal}
+                          placeholder="e.g. 10 or 5"
+                          value={editingItem.weightagePercent !== undefined ? editingItem.weightagePercent : ''}
+                          onChange={(e) =>
+                            setEditingItem({
+                              ...editingItem,
+                              weightagePercent: e.target.value !== '' ? parseFloat(e.target.value) : undefined,
+                            })
+                          }
+                          className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white font-mono text-xs focus:outline-none"
+                        />
+                        <p className={`text-[11px] ${
+                          Math.abs(projectedAllocated - caTotal) < 0.05
+                            ? 'text-emerald-300'
+                            : projectedAllocated > caTotal
+                            ? 'text-rose-300'
+                            : 'text-slate-400'
+                        }`}>
+                          Allocated across CAs with this value: <strong className="font-mono">{projectedAllocated} / {caTotal}</strong> marks
+                          {projectedAllocated > caTotal ? ' (exceeds total CA weightage)' : ''}
+                        </p>
+                      </>
+                    ) : (
+                      <p className="text-[11px] text-slate-400">
+                        Linear split active: automatically divides {caTotal} marks equally across counted CAs (currently ~<strong className="font-mono text-indigo-300">{autoShare} marks</strong> each).
+                      </p>
+                    )}
+
+                    <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-300 pt-1 select-none">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(editingItem.isCompulsory)}
+                        onChange={(e) => setEditingItem({ ...editingItem, isCompulsory: e.target.checked })}
+                        className="rounded border-white/20 bg-white/5 text-indigo-500 focus:ring-0"
+                      />
+                      <span>Mark as Compulsory Assessment (cannot be dropped by Best N rule)</span>
+                    </label>
+                  </div>
+                );
+              })()}
 
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <div>
