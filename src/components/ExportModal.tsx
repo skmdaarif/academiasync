@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { StudentData, UserAccount, LocalSnapshot } from '../types';
 import { THEMES } from '../styles/themes';
 import { generateTimetableICS, generateTasksICS, generateExamsICS, downloadFile } from '../utils/calendarExport';
@@ -70,14 +70,7 @@ export function ExportModal({
 
   const theme = THEMES[state.theme] || THEMES['dark-slate'];
 
-  // Load snapshots when tab is opened
-  useEffect(() => {
-    if (activeTab === 'snapshots') {
-      loadSnapshots();
-    }
-  }, [activeTab]);
-
-  const loadSnapshots = async () => {
+  const loadSnapshots = useCallback(async () => {
     try {
       setSnapshotLoading(true);
       const list = await apiGetSnapshots(user.id);
@@ -87,7 +80,14 @@ export function ExportModal({
     } finally {
       setSnapshotLoading(false);
     }
-  };
+  }, [user.id]);
+
+  // Load snapshots when tab is opened
+  useEffect(() => {
+    if (activeTab === 'snapshots') {
+      loadSnapshots();
+    }
+  }, [activeTab, loadSnapshots]);
 
   const handleCreateSnapshot = async () => {
     try {

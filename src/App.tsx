@@ -320,7 +320,7 @@ export function App() {
       setState((prev) => ({
         ...prev,
         courses: prev.courses.map((c) => (c.id === courseId ? { ...c, totalClasses: res.updatedCourse.totalClasses, attendedClasses: res.updatedCourse.attendedClasses } : c)),
-        attendanceRecords: [res.record, ...prev.attendanceRecords],
+        attendanceRecords: [res.record, ...prev.attendanceRecords.filter((r) => r.id !== res.record.id)],
       }));
       const periodsLabel = durationMultiplier && durationMultiplier > 1 ? ` (${durationMultiplier} periods)` : '';
       showToast(`Logged attendance as ${status.toUpperCase()}${periodsLabel}`, 'success');
@@ -760,6 +760,8 @@ export function App() {
         exams: [],
         holidays: [],
         scheduleOverrides: [],
+        assessmentSchemes: [],
+        assessments: [],
         theme: state.theme,
         activeView: 'dashboard',
       });
@@ -772,7 +774,7 @@ export function App() {
   const handleDeleteAccount = async (credential?: { pin?: string; password?: string }) => {
     if (!currentUser) return;
     try {
-      await apiDeleteAccount(currentUser.id, credential);
+      await apiDeleteAccount(currentUser.id, credential, true);
       setSavedProfiles((prev) => prev.filter((p) => p.id !== currentUser.id));
       setCurrentUser(null);
       setState({
@@ -780,26 +782,31 @@ export function App() {
         timeSlots: [],
         tasks: [],
         attendanceRecords: [],
+        exams: [],
+        holidays: [],
+        scheduleOverrides: [],
         theme: 'dark-slate',
         activeView: 'dashboard',
       });
       localStorage.removeItem(SESSION_KEY);
       setShowSettingsModal(false);
       showToast('Your account and all associated data have been permanently deleted.', 'info');
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error deleting account:', err);
-      showToast('Failed to delete account. Please try again.', 'error');
+      showToast(err?.message || 'Failed to delete account. Please try again.', 'error');
+      throw err;
     }
   };
 
   // Permanently delete a profile from ProfileSwitcherModal
   const handleDeleteProfile = async (userId: string, credential?: { pin?: string; password?: string }) => {
     try {
-      await apiDeleteAccount(userId, credential);
+      const isActiveUser = Boolean(currentUser && currentUser.id === userId);
+      await apiDeleteAccount(userId, credential, isActiveUser);
       const remainingProfiles = savedProfiles.filter((p) => p.id !== userId);
       setSavedProfiles(remainingProfiles);
 
-      if (currentUser && currentUser.id === userId) {
+      if (isActiveUser) {
         if (remainingProfiles.length > 0) {
           const nextUser = remainingProfiles[0];
           const data = await apiFetchStudentData(nextUser.id);
@@ -814,6 +821,9 @@ export function App() {
             timeSlots: [],
             tasks: [],
             attendanceRecords: [],
+            exams: [],
+            holidays: [],
+            scheduleOverrides: [],
             theme: 'dark-slate',
             activeView: 'dashboard',
           });
@@ -824,9 +834,10 @@ export function App() {
       } else {
         showToast('Profile deleted successfully.', 'info');
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error deleting profile:', err);
-      showToast('Failed to delete profile. Please try again.', 'error');
+      showToast(err?.message || 'Failed to delete profile. Please try again.', 'error');
+      throw err;
     }
   };
 

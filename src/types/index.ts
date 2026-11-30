@@ -25,6 +25,7 @@ export interface UserAccount {
   email?: string; // Required for web accounts; optional for offline accounts
   username?: string; // Required for offline accounts (case-sensitive); optional for web accounts
   passwordHash?: string;
+  hasPassword?: boolean;
   name: string;
   country: string;
   collegeName: string;

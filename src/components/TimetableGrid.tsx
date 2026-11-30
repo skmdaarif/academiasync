@@ -207,6 +207,10 @@ export function TimetableGrid({
   const theme = THEMES[state.theme] || THEMES['dark-slate'];
   const courseMap = new Map(state.courses.map((c) => [c.id, c]));
 
+  const clashMap = useMemo(() => {
+    return detectAllClashes(state.timeSlots, state.courses);
+  }, [state.timeSlots, state.courses]);
+
   if (state.courses.length === 0) {
     return (
       <div 
@@ -263,10 +267,6 @@ export function TimetableGrid({
   const sortedDailySlots = [...filteredSlots].sort(
     (a, b) => parseTimeToMinutes(a.startTime) - parseTimeToMinutes(b.startTime)
   );
-
-  const clashMap = useMemo(() => {
-    return detectAllClashes(state.timeSlots, state.courses);
-  }, [state.timeSlots, state.courses]);
 
   return (
     <div className="space-y-6">

@@ -352,7 +352,9 @@ console.log('▶ Test 5: Live End-to-End Express API Server Testing');
 
 const TEST_PORT = 5899;
 const TEST_DB = path.join(process.cwd(), 'data', 'test_e2e_http.db');
-if (fs.existsSync(TEST_DB)) fs.unlinkSync(TEST_DB);
+for (const ext of ['', '-wal', '-shm']) {
+  if (fs.existsSync(TEST_DB + ext)) fs.unlinkSync(TEST_DB + ext);
+}
 
 const serverProc = spawn('node', ['server.js'], {
   env: {
@@ -527,6 +529,43 @@ try {
   assert.strictEqual(fullData.exams[0].allowedMaterials.length, 3);
   console.log('  ✓ Full student profile data fetch verified with all persistent schema extensions');
 
+  // 5i. Verify Credential Verification & Authorized Account Deletion
+  const badCredRes = await fetch(`${API}/auth/verify-credential`, {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({ userId: user.id, pin: '000000' }),
+  });
+  assert.strictEqual(badCredRes.status, 401, 'Invalid PIN should fail credential verification');
+
+  const goodPinRes = await fetch(`${API}/auth/verify-credential`, {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({ userId: user.id, pin: '123456' }),
+  });
+  assert.strictEqual(goodPinRes.status, 200, 'Valid PIN should pass credential verification');
+
+  const goodPwRes = await fetch(`${API}/auth/verify-credential`, {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({ userId: user.id, password: 'SecurePassword123!' }),
+  });
+  assert.strictEqual(goodPwRes.status, 200, 'Valid password should pass credential verification');
+
+  const unauthDelRes = await fetch(`${API}/users/${user.id}`, {
+    method: 'DELETE',
+    headers: authHeaders,
+    body: JSON.stringify({ pin: '000000' }),
+  });
+  assert.strictEqual(unauthDelRes.status, 403, 'Account deletion without valid PIN/password must return 403');
+
+  const authDelRes = await fetch(`${API}/users/${user.id}`, {
+    method: 'DELETE',
+    headers: authHeaders,
+    body: JSON.stringify({ password: 'SecurePassword123!' }),
+  });
+  assert.strictEqual(authDelRes.status, 200, 'Authorized account deletion must succeed');
+  console.log('  ✓ Credential verification & protected account deletion verified');
+
 } catch (err) {
   if (err.cause?.code === 'EPERM' || err.message?.includes('EPERM')) {
     console.log('  ⚠️ Local loopback socket restricted by OS sandbox policy. HTTP live transport test skipped.');
@@ -534,9 +573,17 @@ try {
     throw err;
   }
 } finally {
-  serverProc.kill('SIGTERM');
-  if (fs.existsSync(TEST_DB)) {
-    try { fs.unlinkSync(TEST_DB); } catch {}
+  if (serverProc.exitCode === null) {
+    await new Promise((resolve) => {
+      serverProc.once('exit', resolve);
+      serverProc.kill('SIGTERM');
+      setTimeout(resolve, 1500);
+    });
+  }
+  for (const ext of ['', '-wal', '-shm']) {
+    if (fs.existsSync(TEST_DB + ext)) {
+      try { fs.unlinkSync(TEST_DB + ext); } catch {}
+    }
   }
 }
 

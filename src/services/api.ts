@@ -19,6 +19,8 @@ import {
 } from '../types';
 import { getLocalDateString } from '../utils/timeUtils';
 import { isNativeApp } from './platform';
+import bcrypt from 'bcryptjs';
+import { hashPassword } from './auth';
 import {
   nativeGetUsers,
   nativeSaveUser,
@@ -35,6 +37,7 @@ import {
   nativeDeleteTask,
   nativeLogAttendance,
   nativeDeleteAttendanceRecord,
+  nativeUndoAttendance,
   nativeAddExam,
   nativeUpdateExam,
   nativeDeleteExam,
@@ -44,6 +47,7 @@ import {
   nativeDeleteScheduleOverride,
   nativeUpdateProfile,
   nativeWipeData,
+  nativeRestoreStudentData,
   nativeBackfillSemesters,
   nativePromoteSemester,
   nativeApplyMidSemCatchup,
@@ -199,17 +203,31 @@ export interface RegisterPayload {
 }
 
 export async function apiRegister(payload: RegisterPayload): Promise<{ success: boolean; error?: string; token?: string; user?: UserAccount; data?: StudentData; mode: 'sqlite' | 'local' }> {
+  const hashedPassword = payload.password ? bcrypt.hashSync(payload.password, 10) : undefined;
+  const cleanUsername = payload.username ? payload.username.trim() : undefined;
+  const cleanEmail = payload.email ? payload.email.trim().toLowerCase() : undefined;
+
   if (isNativeApp()) {
     try {
+      const existingUsers = await nativeGetUsers();
+      if (cleanUsername && existingUsers.some((u) => u.username === cleanUsername)) {
+        return { success: false, error: 'That username is already taken. Choose another.', mode: 'sqlite' };
+      }
+      if (cleanEmail && existingUsers.some((u) => u.email?.toLowerCase() === cleanEmail)) {
+        return { success: false, error: 'An account with this email already exists.', mode: 'sqlite' };
+      }
+
       const localId = `u_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
       const parsedSem = parseInt(String(payload.semester).replace(/\D/g, ''), 10) || 1;
       const admissionType = payload.admissionType || (parsedSem > 1 ? 'continuing' : 'fresh');
 
-      const newUser: UserAccount = {
+      const newUserWithHash: UserAccount = {
         id: localId,
         name: payload.name.trim(),
-        email: payload.email ? payload.email.trim().toLowerCase() : undefined,
-        username: payload.username ? payload.username.trim() : undefined,
+        email: cleanEmail,
+        username: cleanUsername,
+        passwordHash: hashedPassword,
+        hasPassword: Boolean(hashedPassword),
         country: payload.country || 'India',
         collegeName: payload.collegeName || 'University',
         branch: payload.branch || 'Computer Science',
@@ -230,7 +248,8 @@ export async function apiRegister(payload: RegisterPayload): Promise<{ success: 
         storageMode: 'sqlite',
       };
 
-      await nativeSaveUser(newUser);
+      await nativeSaveUser(newUserWithHash);
+      const { passwordHash: _omitted, ...safeUser } = newUserWithHash;
 
       if (payload.backfilledSemesters && payload.backfilledSemesters.length > 0) {
         await nativeBackfillSemesters(localId, payload.backfilledSemesters);
@@ -253,12 +272,13 @@ export async function apiRegister(payload: RegisterPayload): Promise<{ success: 
       const data = await nativeFetchStudentData(localId);
       return {
         success: true,
-        user: newUser,
+        user: safeUser,
         data,
         mode: 'sqlite',
       };
     } catch (err: any) {
       console.error('Native registration error:', err);
+      return { success: false, error: err?.message || 'Failed to save account in SQLite database.', mode: 'sqlite' };
     }
   }
 
@@ -273,7 +293,7 @@ export async function apiRegister(payload: RegisterPayload): Promise<{ success: 
       if (json.token) setAuthToken(json.token);
       return { ...json, mode: 'sqlite' };
     }
-    if (res.status === 409) {
+    if (res.status === 400 || res.status === 409) {
       return { success: false, error: json.error, mode: 'sqlite' };
     }
   } catch {
@@ -281,6 +301,14 @@ export async function apiRegister(payload: RegisterPayload): Promise<{ success: 
   }
 
   // Local Storage Account Creation Fallback
+  const existingLocal = getLocalUsers();
+  if (cleanUsername && existingLocal.some((u) => u.username === cleanUsername)) {
+    return { success: false, error: 'That username is already taken. Choose another.', mode: 'local' };
+  }
+  if (cleanEmail && existingLocal.some((u) => u.email?.toLowerCase() === cleanEmail)) {
+    return { success: false, error: 'An account with this email already exists.', mode: 'local' };
+  }
+
   const localId = `local_${Date.now()}`;
   const parsedSem = parseInt(String(payload.semester).replace(/\D/g, ''), 10) || 1;
   const admissionType = payload.admissionType || (parsedSem > 1 ? 'continuing' : 'fresh');
@@ -288,8 +316,10 @@ export async function apiRegister(payload: RegisterPayload): Promise<{ success: 
   const localUser: UserAccount = {
     id: localId,
     name: payload.name.trim(),
-    email: payload.email ? payload.email.trim().toLowerCase() : undefined,
-    username: payload.username ? payload.username.trim() : undefined,
+    email: cleanEmail,
+    username: cleanUsername,
+    passwordHash: hashedPassword,
+    hasPassword: Boolean(hashedPassword),
     country: payload.country || 'India',
     collegeName: payload.collegeName || 'University',
     branch: payload.branch || 'Computer Science',
@@ -410,6 +440,12 @@ export async function apiLogin(identifier: string, password: string, staySignedI
       // Case-sensitive exact match on username, or case-insensitive match on legacy email:
       const matched = users.find((u) => u.username === raw || (u.email && u.email.toLowerCase() === normalizedLower));
       if (matched) {
+        if (matched.hasPassword) {
+          const check = await nativeVerifyUserCredential(matched.id, { password });
+          if (!check.success) {
+            return { success: false, error: 'Incorrect password. Please try again.', mode: 'sqlite' };
+          }
+        }
         matched.staySignedIn = staySignedIn ?? true;
         const data = await nativeFetchStudentData(matched.id);
         return {
@@ -446,6 +482,14 @@ export async function apiLogin(identifier: string, password: string, staySignedI
   const localUsers = getLocalUsers();
   const matched = localUsers.find((u) => u.username === raw || (u.email && u.email.toLowerCase() === normalizedLower));
   if (matched) {
+    if (matched.passwordHash) {
+      const valid = matched.passwordHash.startsWith('$2')
+        ? bcrypt.compareSync(password, matched.passwordHash)
+        : matched.passwordHash === password || matched.passwordHash === hashPassword(password);
+      if (!valid) {
+        return { success: false, error: 'Incorrect password. Please try again.', mode: 'local' };
+      }
+    }
     matched.staySignedIn = staySignedIn ?? true;
     const localData = getLocalStudentData(matched.id);
     return {
@@ -1045,9 +1089,10 @@ export async function apiLogAttendance(
   durationMultiplier?: number
 ): Promise<{ record: AttendanceRecord; updatedCourse: Course }> {
   const mult = Math.max(1, Number(durationMultiplier) || 1);
+  const effectiveDate = date || getLocalDateString();
   if (isNativeApp()) {
     try {
-      return await nativeLogAttendance(userId, courseId, status, date, note, semesterNumber, documentRef, mult);
+      return await nativeLogAttendance(userId, courseId, status, effectiveDate, note, semesterNumber, documentRef, mult);
     } catch (e) {
       console.warn('Native logAttendance failed, falling back:', e);
     }
@@ -1057,7 +1102,7 @@ export async function apiLogAttendance(
     const res = await fetch(`${API_BASE}/attendance`, {
       method: 'POST',
       headers: getAuthHeaders(),
-      body: JSON.stringify({ userId, courseId, status, date, note, semesterNumber, documentRef, durationMultiplier: mult }),
+      body: JSON.stringify({ userId, courseId, status, date: effectiveDate, note, semesterNumber, documentRef, durationMultiplier: mult }),
     });
     if (res.ok) return await res.json();
   } catch {
@@ -1145,9 +1190,8 @@ export async function apiDeleteAttendanceRecord(
 ): Promise<{ deletedRecordId: string; updatedCourse?: Course }> {
   if (isNativeApp()) {
     try {
-      await nativeDeleteAttendanceRecord(recordId);
-      const data = await nativeFetchStudentData(userId);
-      return { deletedRecordId: recordId, updatedCourse: data.courses[0] };
+      const updatedCourse = await nativeDeleteAttendanceRecord(recordId);
+      return { deletedRecordId: recordId, updatedCourse };
     } catch (e) {
       console.warn('Native deleteAttendanceRecord failed, falling back:', e);
     }
@@ -1190,6 +1234,14 @@ export async function apiDeleteAttendanceRecord(
 }
 
 export async function apiUndoAttendance(userId: string, courseId: string): Promise<{ deletedRecordId: string | null; updatedCourse: Course }> {
+  if (isNativeApp()) {
+    try {
+      return await nativeUndoAttendance(userId, courseId);
+    } catch (e) {
+      console.warn('Native undoAttendance failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/attendance/undo`, {
       method: 'POST',
@@ -1259,7 +1311,11 @@ export async function apiUpdateProfile(user: UserAccount): Promise<UserAccount> 
     const res = await fetch(`${API_BASE}/users/profile`, {
       method: 'PUT',
       headers: getAuthHeaders(),
-      body: JSON.stringify(user),
+      body: JSON.stringify({
+        ...user,
+        pin: user.pin ?? null,
+        username: user.username ?? null,
+      }),
     });
     if (res.ok) return await res.json();
   } catch {
@@ -1305,6 +1361,16 @@ export async function apiWipeData(userId: string): Promise<void> {
 }
 
 export async function apiRestoreStudentData(userId: string, data: StudentData): Promise<{ success: boolean; data: StudentData }> {
+  if (isNativeApp()) {
+    try {
+      await nativeRestoreStudentData(userId, data);
+      const restored = await nativeFetchStudentData(userId);
+      return { success: true, data: restored };
+    } catch (e) {
+      console.warn('Native restoreStudentData failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/data/restore`, {
       method: 'POST',
@@ -1327,7 +1393,10 @@ export async function apiVerifyUserCredential(
 ): Promise<{ success: boolean; error?: string }> {
   if (isNativeApp()) {
     try {
-      return await nativeVerifyUserCredential(userId, credential);
+      const nativeRes = await nativeVerifyUserCredential(userId, credential);
+      if (nativeRes.success || nativeRes.error !== 'User not found') {
+        return nativeRes;
+      }
     } catch (e) {
       console.warn('Native verifyCredential failed, falling back:', e);
     }
@@ -1359,18 +1428,63 @@ export async function apiVerifyUserCredential(
   if (credential.pin && u.pin && u.pin.trim() === credential.pin.trim()) {
     return { success: true };
   }
-  if (credential.password && (u.passwordHash === credential.password || (u as any).password === credential.password)) {
+  if (credential.password && u.passwordHash) {
+    const match = u.passwordHash.startsWith('$2')
+      ? bcrypt.compareSync(credential.password, u.passwordHash)
+      : u.passwordHash === credential.password || u.passwordHash === hashPassword(credential.password);
+    if (match) return { success: true };
+  } else if (credential.password && (u as any).password === credential.password) {
     return { success: true };
   }
 
   return { success: false, error: 'Incorrect PIN or Password.' };
 }
 
-export async function apiDeleteAccount(userId: string, credential?: { pin?: string; password?: string }): Promise<void> {
+function purgeLocalUserArtifacts(userId: string, clearToken: boolean) {
+  try {
+    const users = getLocalUsers().filter((u) => u.id !== userId);
+    localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(users));
+    localStorage.removeItem(`${LOCAL_STORAGE_DATA_PREFIX}${userId}`);
+    localStorage.removeItem(`as_cal_token_${userId}`);
+
+    const rawSnaps = localStorage.getItem(`as_snapshots_${userId}`);
+    if (rawSnaps) {
+      try {
+        const snaps = JSON.parse(rawSnaps);
+        if (Array.isArray(snaps)) {
+          snaps.forEach((s: any) => {
+            if (s?.id) localStorage.removeItem(`as_snap_data_${s.id}`);
+          });
+        }
+      } catch {
+        // Ignore malformed snapshot list
+      }
+      localStorage.removeItem(`as_snapshots_${userId}`);
+    }
+
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(`as_autosnap_${userId}_`)) {
+        localStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // Ignore storage cleanup errors
+  }
+  if (clearToken) {
+    setAuthToken(null);
+  }
+}
+
+export async function apiDeleteAccount(
+  userId: string,
+  credential?: { pin?: string; password?: string },
+  isCurrentUser: boolean = true
+): Promise<void> {
   if (isNativeApp()) {
     try {
       await nativeDeleteUser(userId);
-      setAuthToken(null);
+      purgeLocalUserArtifacts(userId, isCurrentUser);
       return;
     } catch (e) {
       console.warn('Native deleteUser failed, falling back:', e);
@@ -1387,25 +1501,23 @@ export async function apiDeleteAccount(userId: string, credential?: { pin?: stri
       body: credential ? JSON.stringify(credential) : undefined,
     });
     if (res.ok) {
-      // Also clean up any mirrored local storage for this user
-      try {
-        const users = getLocalUsers().filter((u) => u.id !== userId);
-        localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(users));
-        localStorage.removeItem(`${LOCAL_STORAGE_DATA_PREFIX}${userId}`);
-      } catch {
-        // Ignore
-      }
-      setAuthToken(null);
+      purgeLocalUserArtifacts(userId, isCurrentUser);
       return;
     }
-  } catch {
-    // Fallback to local storage
+    if (res.status === 401 || res.status === 403 || res.status === 404) {
+      const errJson = await res.json().catch(() => ({}));
+      const rejErr = new Error(errJson.error || 'Authorization failed while deleting account.');
+      (rejErr as any).isServerRejection = true;
+      throw rejErr;
+    }
+  } catch (err: any) {
+    if (err?.isServerRejection) {
+      throw err;
+    }
+    // Network or server unreachable: fallback to local storage cleanup
   }
 
-  const users = getLocalUsers().filter((u) => u.id !== userId);
-  localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(users));
-  localStorage.removeItem(`${LOCAL_STORAGE_DATA_PREFIX}${userId}`);
-  setAuthToken(null);
+  purgeLocalUserArtifacts(userId, isCurrentUser);
 }
 
 // ----------------------------------------------------------------------------
@@ -1413,6 +1525,15 @@ export async function apiDeleteAccount(userId: string, credential?: { pin?: stri
 // ----------------------------------------------------------------------------
 
 export async function apiFetchSemesters(userId: string): Promise<AcademicSemester[]> {
+  if (isNativeApp()) {
+    try {
+      const data = await nativeFetchStudentData(userId);
+      return data.semesters || [];
+    } catch (e) {
+      console.warn('Native fetchSemesters failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/semesters/${userId}`, {
       headers: getAuthHeaders(),
@@ -1588,6 +1709,16 @@ export async function apiApplyMidSemCatchup(
   catchup: MidSemCatchupData,
   applyToExistingCourses: boolean = true
 ): Promise<{ success: boolean; data?: StudentData; error?: string }> {
+  if (isNativeApp()) {
+    try {
+      await nativeApplyMidSemCatchup(userId, catchup, applyToExistingCourses);
+      const refreshed = await nativeFetchStudentData(userId);
+      return { success: true, data: refreshed };
+    } catch (e: any) {
+      console.warn('Native applyMidSemCatchup failed, falling back:', e);
+    }
+  }
+
   try {
     const res = await fetch(`${API_BASE}/users/mid-sem-catchup`, {
       method: 'POST',
@@ -1794,7 +1925,16 @@ export async function apiSaveAssessmentItem(item: AssessmentItem): Promise<Asses
 }
 
 export async function apiDeleteAssessmentItem(itemId: string, userId?: string): Promise<void> {
-  const effectiveUserId = userId || (typeof window !== 'undefined' ? localStorage.getItem('academiasync_active_user_v3') || 'default_user' : 'default_user');
+  let resolvedUserId = userId;
+  if (!resolvedUserId && typeof window !== 'undefined') {
+    try {
+      const rawSession = localStorage.getItem('academiasync_active_user_v3');
+      resolvedUserId = rawSession ? JSON.parse(rawSession)?.id : undefined;
+    } catch {
+      resolvedUserId = undefined;
+    }
+  }
+  const effectiveUserId = resolvedUserId || 'default_user';
   if (isNativeApp()) {
     try {
       await nativeDeleteAssessmentItem(itemId, effectiveUserId);

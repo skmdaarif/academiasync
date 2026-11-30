@@ -995,6 +995,7 @@ app.post('/api/auth/register', async (req, res) => {
       email: normalizedEmail || undefined,
       username: cleanUsername || undefined,
       pin: pin ? pin.trim() : undefined,
+      hasPassword: true,
       requirePinOnSwitch: Boolean(pin && pin.trim()),
       country: country || 'India',
       collegeName: collegeName || 'National Institute of Technology',
@@ -1066,6 +1067,7 @@ app.post('/api/auth/login', async (req, res) => {
       email: userRow.email || undefined,
       username: userRow.username || undefined,
       pin: userRow.pin || undefined,
+      hasPassword: Boolean(userRow.password_hash),
       requirePinOnSwitch: Boolean(userRow.pin),
       country: userRow.country,
       collegeName: userRow.college_name,
@@ -2824,6 +2826,8 @@ app.put('/api/users/profile', requireAuth, (req, res) => {
     const {
       id,
       name,
+      username,
+      pin,
       collegeName,
       branch,
       degreeType,
@@ -2855,6 +2859,8 @@ app.put('/api/users/profile', requireAuth, (req, res) => {
     db.prepare(`
       UPDATE users
       SET full_name = COALESCE(?, full_name),
+          username = ?,
+          pin = ?,
           college_name = COALESCE(?, college_name),
           branch = COALESCE(?, branch),
           degree_type = COALESCE(?, degree_type),
@@ -2870,6 +2876,8 @@ app.put('/api/users/profile', requireAuth, (req, res) => {
       WHERE id = ?
     `).run(
       name || null,
+      username !== undefined ? (username ? username.trim() : null) : existing.username,
+      pin !== undefined ? (pin ? pin.trim() : null) : existing.pin,
       collegeName || null,
       branch || null,
       degreeType || null,
@@ -2886,8 +2894,10 @@ app.put('/api/users/profile', requireAuth, (req, res) => {
     );
 
     const updated = db.prepare(`
-      SELECT id, full_name as name, email, country, college_name as collegeName,
+      SELECT id, full_name as name, email, username, pin, password_hash,
+             country, college_name as collegeName,
              branch, degree_type as degreeType, semester, total_semesters as totalSemesters,
+             active_semester_number as activeSemesterNumber, admission_type as admissionType,
              semester_start_date as semesterStartDate, classes_end_date as classesEndDate,
              student_batch as studentBatch,
              excused_policy as excusedPolicy, initial_attendance_pct as initialAttendancePct,
@@ -2896,6 +2906,12 @@ app.put('/api/users/profile', requireAuth, (req, res) => {
       FROM users WHERE id = ?
     `).get(id);
 
+    updated.email = updated.email || undefined;
+    updated.username = updated.username || undefined;
+    updated.pin = updated.pin || undefined;
+    updated.hasPassword = Boolean(updated.password_hash);
+    delete updated.password_hash;
+    updated.requirePinOnSwitch = Boolean(updated.pin);
     updated.collegeMinAttendance = Number(updated.collegeMinAttendance || 75);
     updated.personalGoalAttendance = Number(updated.personalGoalAttendance || updated.collegeMinAttendance);
     updated.targetAttendance = updated.collegeMinAttendance;
@@ -3027,6 +3043,8 @@ app.post('/api/data/wipe', requireAuth, (req, res) => {
     }
 
     const wipeTx = db.transaction(() => {
+      db.prepare('DELETE FROM assessment_items WHERE user_id = ?').run(userId);
+      db.prepare('DELETE FROM course_assessment_schemes WHERE user_id = ?').run(userId);
       db.prepare('DELETE FROM attendance_records WHERE user_id = ?').run(userId);
       db.prepare('DELETE FROM tasks WHERE user_id = ?').run(userId);
       db.prepare('DELETE FROM time_slots WHERE user_id = ?').run(userId);
@@ -3054,9 +3072,10 @@ app.delete('/api/users/:id', requireAuth, (req, res) => {
       return res.status(404).json({ error: 'User not found.' });
     }
 
-    let authorized = req.user.id === id;
+    let authorized = false;
     if (pin && targetUser.pin && targetUser.pin.trim() === String(pin).trim()) authorized = true;
     if (password && targetUser.password_hash && bcrypt.compareSync(password, targetUser.password_hash)) authorized = true;
+    if (!targetUser.pin && !targetUser.password_hash && req.user.id === id) authorized = true;
 
     if (!authorized) {
       return res.status(403).json({ error: 'Forbidden: Valid PIN or Password required to delete this account.' });
@@ -3094,12 +3113,17 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
 
     const restoreTx = db.transaction(() => {
       // 1. Clear existing user data
+      db.prepare('DELETE FROM assessment_items WHERE user_id = ?').run(userId);
+      db.prepare('DELETE FROM course_assessment_schemes WHERE user_id = ?').run(userId);
       db.prepare('DELETE FROM attendance_records WHERE user_id = ?').run(userId);
       db.prepare('DELETE FROM tasks WHERE user_id = ?').run(userId);
       db.prepare('DELETE FROM time_slots WHERE user_id = ?').run(userId);
+      db.prepare('DELETE FROM exams WHERE user_id = ?').run(userId);
+      db.prepare('DELETE FROM academic_holidays WHERE user_id = ?').run(userId);
+      db.prepare('DELETE FROM schedule_overrides WHERE user_id = ?').run(userId);
       db.prepare('DELETE FROM courses WHERE user_id = ?').run(userId);
 
-      // 2. Insert courses & track mapping
+      // 2. Insert courses & track mapping (always mint fresh PKs to avoid cross-user PK collisions)
       const courseIdMap = new Map();
       if (Array.isArray(data.courses)) {
         const insertCourse = db.prepare(`
@@ -3113,8 +3137,8 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
         `);
 
         for (const c of data.courses) {
-          const newCourseId = c.id && c.id.length > 5 ? c.id : crypto.randomUUID();
-          courseIdMap.set(c.id, newCourseId);
+          const newCourseId = crypto.randomUUID();
+          if (c.id) courseIdMap.set(c.id, newCourseId);
           insertCourse.run(
             newCourseId,
             userId,
@@ -3148,8 +3172,9 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
         `);
 
         for (const s of data.timeSlots) {
-          const targetCourseId = courseIdMap.get(s.courseId) || s.courseId;
-          const slotId = s.id && s.id.length > 5 ? s.id : crypto.randomUUID();
+          const targetCourseId = courseIdMap.get(s.courseId);
+          if (!targetCourseId) continue;
+          const slotId = crypto.randomUUID();
           insertSlot.run(
             slotId,
             userId,
@@ -3185,8 +3210,8 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
         `);
 
         for (const t of data.tasks) {
-          const targetCourseId = t.courseId ? courseIdMap.get(t.courseId) || t.courseId : null;
-          const newTaskId = t.id && t.id.length > 5 ? t.id : crypto.randomUUID();
+          const targetCourseId = t.courseId ? courseIdMap.get(t.courseId) || null : null;
+          const newTaskId = crypto.randomUUID();
           insertTask.run(
             newTaskId,
             userId,
@@ -3205,7 +3230,7 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
           if (Array.isArray(t.subtasks)) {
             for (let i = 0; i < t.subtasks.length; i++) {
               const st = t.subtasks[i];
-              const stId = st.id && st.id.length > 5 ? st.id : crypto.randomUUID();
+              const stId = crypto.randomUUID();
               insertSubtask.run(stId, newTaskId, st.title, st.completed ? 1 : 0, i);
             }
           }
@@ -3221,8 +3246,9 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
         `);
 
         for (const a of data.attendanceRecords) {
-          const targetCourseId = courseIdMap.get(a.courseId) || a.courseId;
-          const attId = a.id && a.id.length > 5 ? a.id : crypto.randomUUID();
+          const targetCourseId = courseIdMap.get(a.courseId);
+          if (!targetCourseId) continue;
+          const attId = crypto.randomUUID();
           insertAtt.run(
             attId,
             userId,
@@ -3249,7 +3275,7 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
 
         for (const s of data.semesters) {
           insertSem.run(
-            s.id && s.id.length > 5 ? s.id : crypto.randomUUID(),
+            crypto.randomUUID(),
             userId,
             s.semesterNumber,
             s.title || `Semester ${s.semesterNumber}`,
@@ -3266,7 +3292,6 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
 
       // 7. Insert Exams
       if (Array.isArray(data.exams) && data.exams.length > 0) {
-        db.prepare('DELETE FROM exams WHERE user_id = ?').run(userId);
         const insertEx = db.prepare(`
           INSERT INTO exams (
             id, user_id, course_id, title, exam_category, exam_type, exam_date,
@@ -3276,8 +3301,8 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
         `);
 
         for (const ex of data.exams) {
-          const targetCourseId = ex.courseId ? courseIdMap.get(ex.courseId) || ex.courseId : null;
-          const exId = ex.id && ex.id.length > 5 ? ex.id : crypto.randomUUID();
+          const targetCourseId = ex.courseId ? courseIdMap.get(ex.courseId) || null : null;
+          const exId = crypto.randomUUID();
           insertEx.run(
             exId,
             userId,
@@ -3303,16 +3328,14 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
 
       // 8. Insert Academic Holidays
       if (Array.isArray(data.holidays)) {
-        db.prepare('DELETE FROM academic_holidays WHERE user_id = ?').run(userId);
         const insertHoliday = db.prepare(`
           INSERT INTO academic_holidays (
             id, user_id, title, start_date, end_date, is_off_day, notes, semester_number
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         `);
         for (const h of data.holidays) {
-          const hId = h.id && h.id.length > 5 ? h.id : crypto.randomUUID();
           insertHoliday.run(
-            hId,
+            crypto.randomUUID(),
             userId,
             h.title || 'Holiday',
             h.startDate,
@@ -3326,20 +3349,87 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
 
       // 9. Insert Schedule Overrides
       if (Array.isArray(data.scheduleOverrides)) {
-        db.prepare('DELETE FROM schedule_overrides WHERE user_id = ?').run(userId);
         const insertOverride = db.prepare(`
           INSERT INTO schedule_overrides (
             id, user_id, date, run_day_schedule, reason
           ) VALUES (?, ?, ?, ?, ?)
         `);
         for (const o of data.scheduleOverrides) {
-          const oId = o.id && o.id.length > 5 ? o.id : crypto.randomUUID();
           insertOverride.run(
-            oId,
+            crypto.randomUUID(),
             userId,
             o.date,
             o.runDaySchedule,
             o.reason || null
+          );
+        }
+      }
+
+      // 9b. Insert Assessment Schemes & Items
+      const schemeIdMap = new Map();
+      if (Array.isArray(data.assessmentSchemes)) {
+        const insertScheme = db.prepare(`
+          INSERT INTO course_assessment_schemes (
+            id, user_id, course_id, ca_evaluation_rule, ca_best_count,
+            ca_weightage_total, mtt_weightage_total, ett_weightage_total,
+            attendance_weightage_total, has_separate_theory_practical_mtt,
+            has_separate_theory_practical_ett, notes, semester_number
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const sch of data.assessmentSchemes) {
+          const targetCourseId = courseIdMap.get(sch.courseId);
+          if (!targetCourseId) continue;
+          const schId = crypto.randomUUID();
+          if (sch.id) schemeIdMap.set(sch.id, schId);
+          insertScheme.run(
+            schId,
+            userId,
+            targetCourseId,
+            sch.caEvaluationRule || 'all_mandatory',
+            sch.caBestCount || 2,
+            sch.caWeightageTotal ?? 25,
+            sch.mttWeightageTotal ?? 20,
+            sch.ettWeightageTotal ?? 50,
+            sch.attendanceWeightageTotal ?? 5,
+            sch.hasSeparateTheoryPracticalMtt ? 1 : 0,
+            sch.hasSeparateTheoryPracticalEtt ? 1 : 0,
+            sch.notes || null,
+            sch.semesterNumber || 1
+          );
+        }
+      }
+
+      if (Array.isArray(data.assessments)) {
+        const insertAssessment = db.prepare(`
+          INSERT INTO assessment_items (
+            id, user_id, course_id, scheme_id, category, custom_title, component_tag,
+            raw_max_marks, score, weightage_percent, is_compulsory, is_dropped,
+            exam_date, start_time, end_time, room_or_lab, seat_number, status, semester_number
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const item of data.assessments) {
+          const targetCourseId = courseIdMap.get(item.courseId);
+          if (!targetCourseId) continue;
+          const targetSchemeId = item.schemeId ? schemeIdMap.get(item.schemeId) || null : null;
+          insertAssessment.run(
+            crypto.randomUUID(),
+            userId,
+            targetCourseId,
+            targetSchemeId,
+            item.category || 'continuous',
+            (item.customTitle || 'Assessment').trim(),
+            item.componentTag || 'general',
+            item.rawMaxMarks ?? 30,
+            item.score ?? null,
+            item.weightagePercent ?? 12.5,
+            item.isCompulsory ? 1 : 0,
+            item.examDate || null,
+            item.startTime || null,
+            item.endTime || null,
+            item.roomOrLab || null,
+            item.seatNumber || null,
+            item.status || 'upcoming',
+            item.semesterNumber || 1
           );
         }
       }

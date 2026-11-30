@@ -49,6 +49,50 @@ export function ProfileSwitcherModal({
   const [errorMessage, setErrorMessage] = useState('');
   const [isShaking, setIsShaking] = useState(false);
 
+  const handleConfirmDeleteProfile = async () => {
+    if (!onDeleteProfile || !userToDelete) return;
+    const requiresCred = Boolean(userToDelete.pin || userToDelete.hasPassword || userToDelete.passwordHash);
+    if (!requiresCred) {
+      setIsDeleting(true);
+      try {
+        await onDeleteProfile(userToDelete.id);
+        setUserToDelete(null);
+      } catch (err: any) {
+        setDeleteError(err.message || 'Deletion failed.');
+      } finally {
+        setIsDeleting(false);
+      }
+      return;
+    }
+    if (!deleteCredentialInput.trim()) {
+      setDeleteError(deleteAuthMode === 'pin' ? 'Please enter the 6-digit PIN.' : 'Please enter the password.');
+      return;
+    }
+    setIsDeleting(true);
+    setDeleteError('');
+    try {
+      const cred = deleteAuthMode === 'pin'
+        ? { pin: deleteCredentialInput.trim() }
+        : { password: deleteCredentialInput.trim() };
+
+      const res = await apiVerifyUserCredential(userToDelete.id, cred);
+      if (res.success) {
+        await onDeleteProfile(userToDelete.id, cred);
+        setUserToDelete(null);
+      } else {
+        setDeleteError(res.error || 'Incorrect PIN or Password.');
+        setDeleteIsShaking(true);
+        setTimeout(() => setDeleteIsShaking(false), 600);
+      }
+    } catch (err: any) {
+      setDeleteError(err.message || 'Authorization failed.');
+      setDeleteIsShaking(true);
+      setTimeout(() => setDeleteIsShaking(false), 600);
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
   const handleSelectProfile = (user: UserAccount) => {
     setErrorMessage('');
     setPinInput('');
@@ -99,17 +143,17 @@ export function ProfileSwitcherModal({
     }
   };
 
-  const handlePasswordSubmit = (e: React.FormEvent) => {
+  const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedUser) return;
+    if (!selectedUser || !passwordInput.trim()) return;
+    setErrorMessage('');
 
-    // Local / Offline fallback password check
-    if (selectedUser.passwordHash && passwordInput) {
-      // In offline mode, verify password string or match
+    const res = await apiVerifyUserCredential(selectedUser.id, { password: passwordInput });
+    if (res.success) {
       onSwitchUser(selectedUser);
       onClose();
     } else {
-      setErrorMessage('Invalid password.');
+      setErrorMessage(res.error || 'Invalid password.');
     }
   };
 
@@ -436,6 +480,7 @@ export function ProfileSwitcherModal({
             </div>
 
             {/* Credential Authorization Input */}
+            {(userToDelete.pin || userToDelete.hasPassword || userToDelete.passwordHash) ? (
             <div className={`p-3 rounded-2xl bg-white/5 border border-white/10 space-y-2 transition-all ${
               deleteIsShaking ? 'animate-bounce border-rose-500/60 bg-rose-950/30' : ''
             }`}>
@@ -446,7 +491,7 @@ export function ProfileSwitcherModal({
                     {deleteAuthMode === 'pin' ? 'Enter 6-Digit PIN to Authorize *' : 'Enter Password to Authorize *'}
                   </span>
                 </label>
-                {userToDelete.pin && userToDelete.passwordHash && (
+                {userToDelete.pin && (userToDelete.hasPassword || userToDelete.passwordHash) && (
                   <button
                     type="button"
                     onClick={() => {
@@ -473,6 +518,12 @@ export function ProfileSwitcherModal({
                     setDeleteCredentialInput(cleaned);
                     setDeleteError('');
                   }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && deleteCredentialInput.trim() && !isDeleting) {
+                      e.preventDefault();
+                      handleConfirmDeleteProfile();
+                    }
+                  }}
                   autoFocus
                   className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white text-center font-mono tracking-widest text-base focus:outline-none focus:border-rose-400"
                 />
@@ -485,6 +536,12 @@ export function ProfileSwitcherModal({
                     setDeleteCredentialInput(e.target.value);
                     setDeleteError('');
                   }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && deleteCredentialInput.trim() && !isDeleting) {
+                      e.preventDefault();
+                      handleConfirmDeleteProfile();
+                    }
+                  }}
                   autoFocus
                   className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white text-xs focus:outline-none focus:border-rose-400"
                 />
@@ -496,6 +553,11 @@ export function ProfileSwitcherModal({
                 </p>
               )}
             </div>
+            ) : (
+              <p className="text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2">
+                No PIN or password is configured on this demo/legacy profile. Confirm below to remove it cleanly.
+              </p>
+            )}
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/10">
               <button
@@ -508,37 +570,8 @@ export function ProfileSwitcherModal({
               </button>
               <button
                 type="button"
-                disabled={isDeleting || !deleteCredentialInput.trim()}
-                onClick={async () => {
-                  if (!onDeleteProfile || !userToDelete) return;
-                  if (!deleteCredentialInput.trim()) {
-                    setDeleteError(deleteAuthMode === 'pin' ? 'Please enter the 6-digit PIN.' : 'Please enter the password.');
-                    return;
-                  }
-                  setIsDeleting(true);
-                  setDeleteError('');
-                  try {
-                    const cred = deleteAuthMode === 'pin' 
-                      ? { pin: deleteCredentialInput.trim() }
-                      : { password: deleteCredentialInput.trim() };
-                    
-                    const res = await apiVerifyUserCredential(userToDelete.id, cred);
-                    if (res.success) {
-                      await onDeleteProfile(userToDelete.id, cred);
-                      setUserToDelete(null);
-                    } else {
-                      setDeleteError(res.error || 'Incorrect PIN or Password.');
-                      setDeleteIsShaking(true);
-                      setTimeout(() => setDeleteIsShaking(false), 600);
-                    }
-                  } catch (err: any) {
-                    setDeleteError(err.message || 'Authorization failed.');
-                    setDeleteIsShaking(true);
-                    setTimeout(() => setDeleteIsShaking(false), 600);
-                  } finally {
-                    setIsDeleting(false);
-                  }
-                }}
+                disabled={isDeleting || (Boolean(userToDelete.pin || userToDelete.hasPassword || userToDelete.passwordHash) && !deleteCredentialInput.trim())}
+                onClick={handleConfirmDeleteProfile}
                 className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-500 disabled:opacity-50 disabled:cursor-not-allowed shadow-md transition-colors flex items-center gap-1.5"
               >
                 <Trash2 className="w-3.5 h-3.5" />

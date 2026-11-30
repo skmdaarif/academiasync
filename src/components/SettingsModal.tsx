@@ -198,7 +198,14 @@ export function SettingsModal({
     setShowDeleteConfirm(true);
   };
 
+  const hasCredentialsForDelete = Boolean(user.pin || user.hasPassword || user.passwordHash);
+
   const handleConfirmDelete = async () => {
+    if (!hasCredentialsForDelete) {
+      setShowDeleteConfirm(false);
+      await onDeleteAccount();
+      return;
+    }
     if (!deleteCredentialInput.trim()) {
       setDeleteError(deleteAuthMode === 'pin' ? 'Please enter your 6-digit Security PIN.' : 'Please enter your account password.');
       return;
@@ -212,8 +219,8 @@ export function SettingsModal({
       
       const res = await apiVerifyUserCredential(user.id, cred);
       if (res.success) {
+        await onDeleteAccount(cred);
         setShowDeleteConfirm(false);
-        onDeleteAccount(cred);
       } else {
         setDeleteError(res.error || 'Incorrect PIN or Password.');
         setDeleteIsShaking(true);
@@ -1399,6 +1406,7 @@ export function SettingsModal({
             </div>
 
             {/* Credential Authorization Input */}
+            {hasCredentialsForDelete ? (
             <div className={`p-3.5 rounded-2xl bg-white/5 border border-white/10 space-y-2.5 transition-all ${
               deleteIsShaking ? 'animate-bounce border-rose-500/60 bg-rose-950/30' : ''
             }`}>
@@ -1409,7 +1417,7 @@ export function SettingsModal({
                     {deleteAuthMode === 'pin' ? 'Enter 6-Digit Security PIN *' : 'Enter Account Password *'}
                   </span>
                 </label>
-                {user.pin && user.passwordHash && (
+                {user.pin && (user.hasPassword || user.passwordHash) && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1436,6 +1444,12 @@ export function SettingsModal({
                     setDeleteCredentialInput(cleaned);
                     setDeleteError('');
                   }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && deleteCredentialInput.trim() && !deleteVerifying) {
+                      e.preventDefault();
+                      handleConfirmDelete();
+                    }
+                  }}
                   autoFocus
                   className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white text-center font-mono tracking-widest text-base focus:outline-none focus:border-rose-400"
                 />
@@ -1448,6 +1462,12 @@ export function SettingsModal({
                     setDeleteCredentialInput(e.target.value);
                     setDeleteError('');
                   }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && deleteCredentialInput.trim() && !deleteVerifying) {
+                      e.preventDefault();
+                      handleConfirmDelete();
+                    }
+                  }}
                   autoFocus
                   className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white text-xs focus:outline-none focus:border-rose-400"
                 />
@@ -1459,6 +1479,11 @@ export function SettingsModal({
                 </p>
               )}
             </div>
+            ) : (
+              <p className="text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2">
+                No PIN or password is configured on this demo/legacy profile. Confirm below to remove it cleanly.
+              </p>
+            )}
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/10">
               <button
@@ -1471,7 +1496,7 @@ export function SettingsModal({
               </button>
               <button
                 type="button"
-                disabled={deleteVerifying || !deleteCredentialInput.trim()}
+                disabled={deleteVerifying || (hasCredentialsForDelete && !deleteCredentialInput.trim())}
                 onClick={handleConfirmDelete}
                 className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-500 disabled:opacity-50 disabled:cursor-not-allowed shadow-lg shadow-rose-950/50 transition-all flex items-center gap-1.5"
               >
