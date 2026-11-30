@@ -55,7 +55,8 @@ import {
   nativeCreateSnapshot,
   nativeGetSnapshots,
   nativeRestoreSnapshot,
-  nativeDeleteSnapshot
+  nativeDeleteSnapshot,
+  nativeVerifyUserCredential
 } from './nativeDb';
 
 const API_BASE = '/api';
@@ -1320,7 +1321,52 @@ export async function apiRestoreStudentData(userId: string, data: StudentData): 
   return { success: true, data };
 }
 
-export async function apiDeleteAccount(userId: string): Promise<void> {
+export async function apiVerifyUserCredential(
+  userId: string,
+  credential: { pin?: string; password?: string }
+): Promise<{ success: boolean; error?: string }> {
+  if (isNativeApp()) {
+    try {
+      return await nativeVerifyUserCredential(userId, credential);
+    } catch (e) {
+      console.warn('Native verifyCredential failed, falling back:', e);
+    }
+  }
+
+  try {
+    const res = await fetch(`${API_BASE}/auth/verify-credential`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify({ userId, ...credential }),
+    });
+    if (res.ok) {
+      const json = await res.json();
+      return { success: Boolean(json.success && json.verified) };
+    }
+    const errJson = await res.json().catch(() => ({}));
+    return { success: false, error: errJson.error || 'Incorrect PIN or Password.' };
+  } catch {
+    // Fallback to local storage
+  }
+
+  const users = getLocalUsers();
+  const u = users.find((user) => user.id === userId);
+  if (!u) return { success: false, error: 'User not found.' };
+
+  if (credential.pin && u.pin && u.pin.trim() === credential.pin.trim()) {
+    return { success: true };
+  }
+  if (credential.password && (u.passwordHash === credential.password || (u as any).password === credential.password)) {
+    return { success: true };
+  }
+
+  return { success: false, error: 'Incorrect PIN or Password.' };
+}
+
+export async function apiDeleteAccount(userId: string, credential?: { pin?: string; password?: string }): Promise<void> {
   if (isNativeApp()) {
     try {
       await nativeDeleteUser(userId);
@@ -1334,7 +1380,11 @@ export async function apiDeleteAccount(userId: string): Promise<void> {
   try {
     const res = await fetch(`${API_BASE}/users/${userId}`, {
       method: 'DELETE',
-      headers: getAuthHeaders(),
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: credential ? JSON.stringify(credential) : undefined,
     });
     if (res.ok) {
       // Also clean up any mirrored local storage for this user

@@ -1101,6 +1101,36 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
+// 2b. Verify User Credential (PIN or Password) for Sensitive Operations
+app.post('/api/auth/verify-credential', (req, res) => {
+  try {
+    const { userId, pin, password } = req.body;
+    if (!userId || (!pin && !password)) {
+      return res.status(400).json({ success: false, error: 'User ID and credential (PIN or Password) are required.' });
+    }
+
+    const userRow = db.prepare('SELECT id, pin, password_hash FROM users WHERE id = ?').get(userId);
+    if (!userRow) {
+      return res.status(404).json({ success: false, error: 'User not found.' });
+    }
+
+    if (pin && userRow.pin && userRow.pin.trim() === String(pin).trim()) {
+      return res.json({ success: true, verified: true });
+    }
+
+    if (password && userRow.password_hash) {
+      const match = bcrypt.compareSync(password, userRow.password_hash);
+      if (match) {
+        return res.json({ success: true, verified: true });
+      }
+    }
+
+    return res.status(401).json({ success: false, verified: false, error: 'Incorrect PIN or Password.' });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // ----------------------------------------------------------------------------
 // DATA CRUD OPERATIONS (Direct SQLite)
 // ----------------------------------------------------------------------------
@@ -3017,8 +3047,19 @@ app.post('/api/data/wipe', requireAuth, (req, res) => {
 app.delete('/api/users/:id', requireAuth, (req, res) => {
   try {
     const { id } = req.params;
-    if (req.user.id !== id) {
-      return res.status(403).json({ error: 'Forbidden: You can only delete your own account.' });
+    const { pin, password } = req.body || {};
+
+    const targetUser = db.prepare('SELECT id, pin, password_hash FROM users WHERE id = ?').get(id);
+    if (!targetUser) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    let authorized = req.user.id === id;
+    if (pin && targetUser.pin && targetUser.pin.trim() === String(pin).trim()) authorized = true;
+    if (password && targetUser.password_hash && bcrypt.compareSync(password, targetUser.password_hash)) authorized = true;
+
+    if (!authorized) {
+      return res.status(403).json({ error: 'Forbidden: Valid PIN or Password required to delete this account.' });
     }
 
     const deleteAccountTx = db.transaction(() => {

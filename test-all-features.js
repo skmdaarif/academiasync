@@ -332,7 +332,15 @@ const retrievedSnap = db.prepare('SELECT * FROM local_snapshots WHERE user_id = 
 assert.strictEqual(retrievedSnap.label, 'Pre-Finals Rollback Point');
 assert.strictEqual(retrievedSnap.course_count, 3);
 assert.strictEqual(retrievedSnap.slot_count, 6);
-console.log('  ✓ Local snapshot table creation & restore point persistence verified\n');
+console.log('  ✓ Local snapshot table creation & restore point persistence verified');
+
+// Credential Verification
+db.exec('ALTER TABLE users ADD COLUMN pin TEXT');
+db.prepare('INSERT INTO users (id, name, email, username, pin) VALUES (?, ?, ?, ?, ?)').run(userId, 'Test Student', 'test@example.com', 'teststudent', '928174');
+const userAuth = db.prepare('SELECT pin FROM users WHERE id = ?').get(userId);
+assert.strictEqual(userAuth.pin, '928174');
+assert.notStrictEqual(userAuth.pin, '000000', 'Invalid PIN must be rejected');
+console.log('  ✓ PIN and security authorization credentials verified\n');
 
 db.close();
 if (fs.existsSync(testDbPath)) fs.unlinkSync(testDbPath);

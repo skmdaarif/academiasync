@@ -16,6 +16,7 @@ import { THEMES } from '../styles/themes';
 import { getLocalDateString } from '../utils/timeUtils';
 import { isNativeApp } from '../services/platform';
 import { validateUsername, validate6DigitPin } from '../utils/usernameValidation';
+import { apiVerifyUserCredential } from '../services/api';
 import { 
   X, 
   User, 
@@ -51,7 +52,7 @@ interface SettingsModalProps {
   onUpdateCourse?: (course: Course) => void;
   onDeleteCourse: (courseId: string) => void;
   onClearAllData: () => void;
-  onDeleteAccount: () => void;
+  onDeleteAccount: (credential?: { pin?: string; password?: string }) => void | Promise<void>;
   onSyncToSQLite?: () => void;
   onSyncToPostgres?: () => void;
   onOpenVault?: () => void;
@@ -92,6 +93,11 @@ export function SettingsModal({
   const [editingCourse, setEditingCourse] = useState<Course | null>(null);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deleteAuthMode, setDeleteAuthMode] = useState<'pin' | 'password'>(user.pin ? 'pin' : 'password');
+  const [deleteCredentialInput, setDeleteCredentialInput] = useState('');
+  const [deleteError, setDeleteError] = useState('');
+  const [deleteVerifying, setDeleteVerifying] = useState(false);
+  const [deleteIsShaking, setDeleteIsShaking] = useState(false);
 
   // Institutional Policy & Grading Engine State
   const initialPolicy: UserAttendancePolicy = state.attendancePolicy || {
@@ -185,13 +191,40 @@ export function SettingsModal({
     }
   };
 
-  const handleDeleteAccount = () => {
-    if (
-      window.confirm(
-        '⚠️ PERMANENT ACCOUNT DELETION\n\nAre you sure you want to delete your student account? All your courses, timetable slots, attendance logs, and tasks will be erased permanently. This action CANNOT be undone.'
-      )
-    ) {
-      onDeleteAccount();
+  const handleOpenDeleteModal = () => {
+    setDeleteCredentialInput('');
+    setDeleteError('');
+    setDeleteAuthMode(user.pin ? 'pin' : 'password');
+    setShowDeleteConfirm(true);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteCredentialInput.trim()) {
+      setDeleteError(deleteAuthMode === 'pin' ? 'Please enter your 6-digit Security PIN.' : 'Please enter your account password.');
+      return;
+    }
+    setDeleteVerifying(true);
+    setDeleteError('');
+    try {
+      const cred = deleteAuthMode === 'pin' 
+        ? { pin: deleteCredentialInput.trim() }
+        : { password: deleteCredentialInput.trim() };
+      
+      const res = await apiVerifyUserCredential(user.id, cred);
+      if (res.success) {
+        setShowDeleteConfirm(false);
+        onDeleteAccount(cred);
+      } else {
+        setDeleteError(res.error || 'Incorrect PIN or Password.');
+        setDeleteIsShaking(true);
+        setTimeout(() => setDeleteIsShaking(false), 600);
+      }
+    } catch (err: any) {
+      setDeleteError(err.message || 'Authorization failed.');
+      setDeleteIsShaking(true);
+      setTimeout(() => setDeleteIsShaking(false), 600);
+    } finally {
+      setDeleteVerifying(false);
     }
   };
 
@@ -1273,7 +1306,7 @@ export function SettingsModal({
               </button>
               <button
                 type="button"
-                onClick={() => setShowDeleteConfirm(true)}
+                onClick={handleOpenDeleteModal}
                 className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-rose-200 bg-rose-600/30 border border-rose-500/50 hover:bg-rose-600/50 flex items-center gap-1.5 transition-colors shadow-sm"
                 title="Permanently remove your account and all data"
               >
@@ -1365,9 +1398,72 @@ export function SettingsModal({
               </div>
             </div>
 
+            {/* Credential Authorization Input */}
+            <div className={`p-3.5 rounded-2xl bg-white/5 border border-white/10 space-y-2.5 transition-all ${
+              deleteIsShaking ? 'animate-bounce border-rose-500/60 bg-rose-950/30' : ''
+            }`}>
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-amber-400" />
+                  <span>
+                    {deleteAuthMode === 'pin' ? 'Enter 6-Digit Security PIN *' : 'Enter Account Password *'}
+                  </span>
+                </label>
+                {user.pin && user.passwordHash && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteAuthMode(deleteAuthMode === 'pin' ? 'password' : 'pin');
+                      setDeleteCredentialInput('');
+                      setDeleteError('');
+                    }}
+                    className="text-[10px] text-indigo-400 hover:text-indigo-300 font-semibold"
+                  >
+                    {deleteAuthMode === 'pin' ? 'Use Password instead' : 'Use PIN instead'}
+                  </button>
+                )}
+              </div>
+
+              {deleteAuthMode === 'pin' ? (
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  placeholder="••••••"
+                  value={deleteCredentialInput}
+                  onChange={(e) => {
+                    const cleaned = e.target.value.replace(/\D/g, '').slice(0, 6);
+                    setDeleteCredentialInput(cleaned);
+                    setDeleteError('');
+                  }}
+                  autoFocus
+                  className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white text-center font-mono tracking-widest text-base focus:outline-none focus:border-rose-400"
+                />
+              ) : (
+                <input
+                  type="password"
+                  placeholder="Enter account password"
+                  value={deleteCredentialInput}
+                  onChange={(e) => {
+                    setDeleteCredentialInput(e.target.value);
+                    setDeleteError('');
+                  }}
+                  autoFocus
+                  className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white text-xs focus:outline-none focus:border-rose-400"
+                />
+              )}
+
+              {deleteError && (
+                <p className="text-[11px] font-semibold text-rose-400 flex items-center gap-1">
+                  <span>⚠️</span> {deleteError}
+                </p>
+              )}
+            </div>
+
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/10">
               <button
                 type="button"
+                disabled={deleteVerifying}
                 onClick={() => setShowDeleteConfirm(false)}
                 className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white bg-white/5 hover:bg-white/10 transition-colors"
               >
@@ -1375,14 +1471,12 @@ export function SettingsModal({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setShowDeleteConfirm(false);
-                  onDeleteAccount();
-                }}
-                className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-500 shadow-lg shadow-rose-950/50 transition-all flex items-center gap-1.5"
+                disabled={deleteVerifying || !deleteCredentialInput.trim()}
+                onClick={handleConfirmDelete}
+                className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-500 disabled:opacity-50 disabled:cursor-not-allowed shadow-lg shadow-rose-950/50 transition-all flex items-center gap-1.5"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                Yes, Delete Permanently
+                {deleteVerifying ? 'Verifying & Deleting...' : 'Authorize & Delete Permanently'}
               </button>
             </div>
           </div>

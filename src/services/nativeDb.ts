@@ -389,6 +389,33 @@ export async function nativeGetUsers(): Promise<UserAccount[]> {
 }
 
 /**
+ * Verifies a student's PIN or Password for authorization of sensitive operations
+ */
+export async function nativeVerifyUserCredential(
+  userId: string,
+  credential: { pin?: string; password?: string }
+): Promise<{ success: boolean; error?: string }> {
+  const db = await getNativeDb();
+  if (!db) return { success: false, error: 'Database unavailable' };
+  try {
+    const rows = await db.select('SELECT id, pin, password_hash FROM users WHERE id = $1', [userId]);
+    if ((rows as any[]).length === 0) return { success: false, error: 'User not found' };
+    const r = (rows as any[])[0];
+    if (credential.pin && r.pin && r.pin.trim() === credential.pin.trim()) {
+      return { success: true };
+    }
+    if (credential.password && r.password_hash) {
+      if (r.password_hash === credential.password || r.password_hash === credential.password.trim()) {
+        return { success: true };
+      }
+    }
+    return { success: false, error: 'Incorrect PIN or Password.' };
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
+/**
  * Save / Upsert user into native SQLite
  */
 export async function nativeSaveUser(user: UserAccount): Promise<void> {

@@ -769,10 +769,10 @@ export function App() {
   };
 
   // Permanently delete user account
-  const handleDeleteAccount = async () => {
+  const handleDeleteAccount = async (credential?: { pin?: string; password?: string }) => {
     if (!currentUser) return;
     try {
-      await apiDeleteAccount(currentUser.id);
+      await apiDeleteAccount(currentUser.id, credential);
       setSavedProfiles((prev) => prev.filter((p) => p.id !== currentUser.id));
       setCurrentUser(null);
       setState({
@@ -793,9 +793,9 @@ export function App() {
   };
 
   // Permanently delete a profile from ProfileSwitcherModal
-  const handleDeleteProfile = async (userId: string) => {
+  const handleDeleteProfile = async (userId: string, credential?: { pin?: string; password?: string }) => {
     try {
-      await apiDeleteAccount(userId);
+      await apiDeleteAccount(userId, credential);
       const remainingProfiles = savedProfiles.filter((p) => p.id !== userId);
       setSavedProfiles(remainingProfiles);
 
