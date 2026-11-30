@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { UserAccount, StudentData, AcademicSemester } from '../types';
 import { THEMES } from '../styles/themes';
+import { calculateOverallAttendanceSummary } from '../utils/attendanceMarks';
 import { 
   X, 
   Award, 
@@ -37,11 +38,10 @@ export function AcademicVaultModal({
 }: AcademicVaultModalProps) {
   const theme = THEMES[state.theme] || THEMES['dark-slate'];
 
-  const totalClasses = state.courses.reduce((acc, c) => acc + (c.totalClasses || 0) + (c.baselineClassesHeld || 0), 0);
-  const totalAttended = state.courses.reduce((acc, c) => acc + (c.attendedClasses || 0) + (c.baselineAttendedClasses || 0), 0);
-  const dynamicCurrentPct = totalClasses > 0 
-    ? Math.round((totalAttended / totalClasses) * 1000) / 10 
-    : (user.initialAttendancePct ?? 85);
+  const { overallPercentage: dynamicCurrentPct } = calculateOverallAttendanceSummary(
+    state.courses,
+    user.initialAttendancePct ?? 85
+  );
 
   const semestersList = state.semesters && state.semesters.length > 0
     ? [...state.semesters].sort((a, b) => a.semesterNumber - b.semesterNumber)

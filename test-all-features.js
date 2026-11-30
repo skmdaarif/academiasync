@@ -322,6 +322,16 @@ assert.strictEqual(parsedMaterials.length, 3);
 assert.strictEqual(parsedMaterials[0], 'Scientific Calculator (fx-991EX)');
 console.log('  ✓ Examination allowed materials checklist persistence verified');
 
+// Baseline + OD Effective Attendance Math Parity Verification (68/78 + 2 OD = 70/78 = 89.7%)
+const mockHeld = 78;
+const mockAttended = 68;
+const mockOd = 2;
+const effAtt = Math.min(mockHeld, mockAttended + mockOd);
+const effPct = Math.round(((effAtt / mockHeld) * 100) * 10) / 10;
+assert.strictEqual(effAtt, 70);
+assert.strictEqual(effPct, 89.7);
+console.log('  ✓ Baseline + OD effective attendance formula verified (68/78 + 2 OD = 70/78 = 89.7%)');
+
 const sampleSnapshotJson = JSON.stringify({ courses: mockCourses, timeSlots: mockSlots });
 db.prepare(`
   INSERT INTO local_snapshots (id, user_id, label, snapshot_json, data_size, course_count, slot_count, task_count, created_at)

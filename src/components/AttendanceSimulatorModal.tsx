@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { StudentData, Course, UserAccount } from '../types';
 import { THEMES } from '../styles/themes';
+import { calculateEffectiveAttendance } from '../utils/attendanceMarks';
 import { 
   X, 
   HelpCircle, 
@@ -58,38 +59,38 @@ export function AttendanceSimulatorModal({
       : activeCourses.filter((c) => c.id === selectedCourseId);
 
     return coursesToSimulate.map((course) => {
-      const totalHeld = (course.totalClasses || 0) + (course.baselineClassesHeld || 0);
-      const totalAttended = (course.attendedClasses || 0) + (course.baselineAttendedClasses || 0);
+      const eff = calculateEffectiveAttendance(course);
+      const totalHeld = eff.rawHeld;
+      const totalAttended = eff.effectiveAttended;
+      const bonusPct = eff.bonusPercentage;
+      const extraRatio = bonusPct / 100;
 
-      const currentPct = totalHeld > 0 ? (totalAttended / totalHeld) * 100 : 100;
+      const currentPct = eff.effectivePct;
 
-      // In simulation: held increases by simulatedAbsences, attended remains same
+      // In simulation: held increases by simulatedAbsences, attended remains same (preserving OD credits & grace %)
       const projectedHeld = totalHeld + simulatedAbsences;
       const projectedAttended = totalAttended;
-      const projectedPct = projectedHeld > 0 ? (projectedAttended / projectedHeld) * 100 : 100;
+      const rawProjectedPct = projectedHeld > 0 ? (projectedAttended / projectedHeld) * 100 : 100;
+      const projectedPct = Math.min(100, Math.max(0, rawProjectedPct + bonusPct));
       const deltaPct = projectedPct - currentPct;
 
       const isDebarred = projectedPct < debarmentFloor;
       const isBelowGoal = projectedPct < targetThreshold;
 
-      // Recovery calculation: How many consecutive future classes must be attended to reach targetThreshold?
-      // Formula: (projectedAttended + R) / (projectedHeld + R) >= targetThreshold / 100
-      // R * (1 - T) >= T * projectedHeld - projectedAttended
-      // R >= (T * projectedHeld - projectedAttended) / (1 - T)
+      // Recovery calculation
       let classesToRecover = 0;
-      const targetRatio = targetThreshold / 100;
-      if (projectedPct < targetThreshold && targetRatio < 1) {
-        const numerator = targetRatio * projectedHeld - projectedAttended;
-        const denominator = 1 - targetRatio;
+      const effTargetRatio = Math.max(0, targetThreshold / 100 - extraRatio);
+      if (projectedPct < targetThreshold && effTargetRatio > 0 && effTargetRatio < 1) {
+        const numerator = effTargetRatio * projectedHeld - projectedAttended;
+        const denominator = 1 - effTargetRatio;
         classesToRecover = Math.max(0, Math.ceil(numerator / denominator));
       }
 
       // Safe bunk headroom from current standing
-      // (totalAttended) / (totalHeld + B) >= debarmentFloor / 100
       let safeBunksRemaining = 0;
-      const floorRatio = debarmentFloor / 100;
-      if (currentPct >= debarmentFloor && floorRatio > 0) {
-        safeBunksRemaining = Math.max(0, Math.floor((totalAttended - floorRatio * totalHeld) / floorRatio));
+      const effFloorRatio = Math.max(0, debarmentFloor / 100 - extraRatio);
+      if (currentPct >= debarmentFloor && effFloorRatio > 0) {
+        safeBunksRemaining = Math.max(0, Math.floor((totalAttended - effFloorRatio * totalHeld) / effFloorRatio));
       }
 
       return {

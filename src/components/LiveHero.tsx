@@ -21,6 +21,7 @@ import {
 import { StudentData, AttendanceStatus, UserAccount } from '../types';
 import { THEMES } from '../styles/themes';
 import { getCurrentAndNextClass, formatTime12h, calculateAttendance, playCampusBellChime, getSlotDurationMultiplier, getLocalDateString } from '../utils/timeUtils';
+import { calculateEffectiveAttendance, calculateOverallAttendanceSummary } from '../utils/attendanceMarks';
 import { sendAppNotification, requestNotificationPermission } from '../services/platform';
 import confetti from 'canvas-confetti';
 
@@ -108,14 +109,13 @@ export function LiveHero({
   const pendingTasks = state.tasks.filter((t) => t.status !== 'completed');
   const urgentTasks = pendingTasks.filter((t) => t.priority === 'urgent' || t.priority === 'high');
 
-  // Overall attendance calculation
+  // Overall attendance calculation (includes baselines, OD credits, and percentage grace)
   const collegeMin = user.collegeMinAttendance || user.targetAttendance || 75;
   const personalGoal = user.personalGoalAttendance || collegeMin;
-  const totalClasses = state.courses.reduce((acc, c) => acc + (c.totalClasses || 0) + (c.baselineClassesHeld || 0), 0);
-  const totalAttended = state.courses.reduce((acc, c) => acc + (c.attendedClasses || 0) + (c.baselineAttendedClasses || 0), 0);
-  const overallPercentage = totalClasses > 0 
-    ? Math.round((totalAttended / totalClasses) * 1000) / 10 
-    : (user.initialAttendancePct !== undefined ? user.initialAttendancePct : 100);
+  const { overallPercentage } = calculateOverallAttendanceSummary(
+    state.courses,
+    user.initialAttendancePct !== undefined ? user.initialAttendancePct : 100
+  );
   const isOverallSafe = overallPercentage >= personalGoal;
 
   const handleQuickPresent = (courseId: string) => {
@@ -490,7 +490,10 @@ export function LiveHero({
                   {calculateAttendance(status.currentCourse, collegeMin, personalGoal).percentage}%
                 </span>
                 <span className="text-slate-400 ml-1">
-                  ({(status.currentCourse.attendedClasses || 0) + (status.currentCourse.baselineAttendedClasses || 0)}/{(status.currentCourse.totalClasses || 0) + (status.currentCourse.baselineClassesHeld || 0)} attended)
+                  {(() => {
+                    const eff = calculateEffectiveAttendance(status.currentCourse!);
+                    return `(${eff.effectiveAttended}/${eff.rawHeld} attended${eff.bonusClasses > 0 ? `, +${eff.bonusClasses} OD` : ''})`;
+                  })()}
                 </span>
               </div>
 

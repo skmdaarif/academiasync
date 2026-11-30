@@ -576,7 +576,7 @@ export async function nativeFetchStudentData(userId: string): Promise<StudentDat
 
   // 1. Courses
   const coursesRaw = await db.select(`
-    SELECT id, code, name, professor, default_room as defaultRoom, color_hex as color,
+    SELECT id, user_id as userId, code, name, professor, default_room as defaultRoom, color_hex as color,
            credits, attendance_goal as attendanceGoal, total_classes_held as totalClasses,
            attended_classes as attendedClasses,
            COALESCE(baseline_classes_held, 0) as baselineClassesHeld,
@@ -1162,6 +1162,9 @@ export async function nativeLogAttendance(
         professorEmail: cr.professor_email || undefined,
         cabinRoom: cr.cabin_room || undefined,
         semesterNumber: cr.semester_number || 1,
+        bonusClasses: cr.bonus_classes || 0,
+        bonusPercentage: cr.bonus_percentage || 0,
+        bonusReason: cr.bonus_reason || undefined,
       };
     }
   }
@@ -1220,6 +1223,9 @@ export async function nativeDeleteAttendanceRecord(recordId: string): Promise<Co
         professorEmail: cr.professor_email || undefined,
         cabinRoom: cr.cabin_room || undefined,
         semesterNumber: cr.semester_number || 1,
+        bonusClasses: cr.bonus_classes || 0,
+        bonusPercentage: cr.bonus_percentage || 0,
+        bonusReason: cr.bonus_reason || undefined,
       };
     }
   }

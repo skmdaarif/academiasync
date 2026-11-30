@@ -509,7 +509,7 @@ app.get('/api/health', (req, res) => {
 // Helper: Query all relational tables for a student
 function fetchFullStudentData(userId, defaultTheme = 'dark-slate') {
   const courses = db.prepare(`
-    SELECT id, code, name, professor, default_room as defaultRoom, color_hex as color,
+    SELECT id, user_id as userId, code, name, professor, default_room as defaultRoom, color_hex as color,
            credits, attendance_goal as attendanceGoal, total_classes_held as totalClasses,
            attended_classes as attendedClasses,
            COALESCE(baseline_classes_held, 0) as baselineClassesHeld,
@@ -1514,7 +1514,7 @@ app.put('/api/courses/:id', requireAuth, (req, res) => {
           cabin_room = ?,
           bonus_classes = COALESCE(?, bonus_classes),
           bonus_percentage = COALESCE(?, bonus_percentage),
-          bonus_reason = COALESCE(?, bonus_reason)
+          bonus_reason = ?
       WHERE id = ? AND user_id = ?
     `).run(
       code || null,

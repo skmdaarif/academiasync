@@ -2,7 +2,7 @@ import { useState, useMemo } from 'react';
 import { Course, StudentData, AttendanceStatus, UserAccount } from '../types';
 import { THEMES } from '../styles/themes';
 import { calculateAttendance, getRemainingClassesForCourse } from '../utils/timeUtils';
-import { calculateEffectiveAttendance, calculateAttendanceMarks } from '../utils/attendanceMarks';
+import { calculateEffectiveAttendance, calculateAttendanceMarks, calculateOverallAttendanceSummary } from '../utils/attendanceMarks';
 import { 
   PieChart, 
   ShieldCheck, 
@@ -200,12 +200,11 @@ export function AttendanceCalculator({
     );
   }
 
-  // Overall attendance calculation
-  const totalClasses = state.courses.reduce((acc, c) => acc + (c.totalClasses || 0) + (c.baselineClassesHeld || 0), 0);
-  const totalAttended = state.courses.reduce((acc, c) => acc + (c.attendedClasses || 0) + (c.baselineAttendedClasses || 0), 0);
-  const overallPercentage = totalClasses > 0 
-    ? Math.round((totalAttended / totalClasses) * 1000) / 10 
-    : (user.initialAttendancePct !== undefined ? user.initialAttendancePct : 100);
+  // Overall attendance calculation (factors in baselines, OD credits, and grace %)
+  const { totalClasses, totalAttended, overallPercentage } = calculateOverallAttendanceSummary(
+    state.courses,
+    user.initialAttendancePct !== undefined ? user.initialAttendancePct : 100
+  );
   
   const isCollegeSafe = overallPercentage >= collegeMin;
   const isPersonalGoalMet = overallPercentage >= personalGoal;
@@ -804,10 +803,13 @@ export function AttendanceCalculator({
                 <div className="mt-4">
                   <div className="flex justify-between items-center text-[11px] font-semibold text-slate-400 mb-1">
                     <span>
-                      {(course.attendedClasses || 0) + (course.baselineAttendedClasses || 0)} / {(course.totalClasses || 0) + (course.baselineClassesHeld || 0)} attended
-                      {Boolean((course.baselineClassesHeld || 0) > 0) && (
+                      {effectiveRes.effectiveAttended} / {effectiveRes.rawHeld} attended
+                      {(Boolean((course.baselineClassesHeld || 0) > 0) || effectiveRes.bonusClasses > 0) && (
                         <span className="text-[10px] text-indigo-400 font-normal ml-1">
-                          (incl. {course.baselineClassesHeld} baseline)
+                          ({[
+                            (course.baselineClassesHeld || 0) > 0 ? `incl. ${course.baselineClassesHeld} baseline` : '',
+                            effectiveRes.bonusClasses > 0 ? `+${effectiveRes.bonusClasses} OD` : '',
+                          ].filter(Boolean).join(', ')})
                         </span>
                       )}
                     </span>
@@ -927,14 +929,15 @@ export function AttendanceCalculator({
 
                   {simulatingCourseId === course.id && (() => {
                     const bunkCount = simulatedBunks[course.id] || 0;
-                    const cTotal = (course.totalClasses || 0) + (course.baselineClassesHeld || 0);
-                    const cAttended = (course.attendedClasses || 0) + (course.baselineAttendedClasses || 0);
+                    const cTotal = effectiveRes.rawHeld;
+                    const cAttended = effectiveRes.effectiveAttended;
                     const simTotal = cTotal + bunkCount;
                     const simAttended = cAttended;
-                    const simPct = simTotal > 0 ? (simAttended / simTotal) * 100 : 100;
+                    const rawSimPct = simTotal > 0 ? (simAttended / simTotal) * 100 : 100;
+                    const simPct = Math.min(100, Math.max(0, rawSimPct + effectiveRes.bonusPercentage));
                     const drop = Math.max(0, analysis.percentage - simPct);
-                    const targetRatio = collegeMin / 100;
-                    const recoveryNeeded = Math.max(0, Math.ceil((targetRatio * simTotal - simAttended) / (1 - targetRatio)));
+                    const effTargetRatio = Math.max(0.01, collegeMin / 100 - effectiveRes.bonusPercentage / 100);
+                    const recoveryNeeded = Math.max(0, Math.ceil((effTargetRatio * simTotal - simAttended) / (1 - effTargetRatio)));
 
                     return (
                       <div className="mt-2 p-3 rounded-2xl bg-indigo-950/40 border border-indigo-500/20 space-y-2 text-xs">
@@ -1338,7 +1341,18 @@ export function AttendanceCalculator({
                 </div>
 
                 <div className="text-[10px] text-emerald-400 font-medium">
-                  Effective Total: {((editingCourse.attendedClasses || 0) + (editingCourse.baselineAttendedClasses || 0))} / {((editingCourse.totalClasses || 0) + (editingCourse.baselineClassesHeld || 0))} classes
+                  {(() => {
+                    const heldTot = (editingCourse.totalClasses || 0) + (editingCourse.baselineClassesHeld || 0);
+                    const attRaw = (editingCourse.attendedClasses || 0) + (editingCourse.baselineAttendedClasses || 0);
+                    const bonusOd = Math.max(0, editingCourse.bonusClasses || 0);
+                    const effAtt = heldTot > 0 ? Math.min(heldTot, attRaw + bonusOd) : attRaw + bonusOd;
+                    return (
+                      <>
+                        Effective Total: {effAtt} / {heldTot} classes
+                        {bonusOd > 0 ? ` (incl. +${bonusOd} OD)` : ''}
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -1703,7 +1717,7 @@ export function AttendanceCalculator({
                 const bClasses = bonusMode === 'classes' ? tempBonusClasses : 0;
                 const bPct = bonusMode === 'percentage' ? tempBonusPercentage : 0;
 
-                const effectiveAtt = Math.min(held + bClasses, att + bClasses);
+                const effectiveAtt = held > 0 ? Math.min(held, att + bClasses) : att + bClasses;
                 let effectivePct = held > 0 ? (effectiveAtt / held) * 100 : 100;
                 if (bPct > 0) effectivePct += bPct;
                 effectivePct = Math.min(100, Math.max(0, effectivePct));
@@ -1719,7 +1733,7 @@ export function AttendanceCalculator({
                     <div className="flex items-center justify-between">
                       <span className="text-slate-400">Effective Attendance:</span>
                       <span className={`font-mono font-bold ${isSafe ? 'text-emerald-300' : 'text-rose-400'}`}>
-                        {effectivePct.toFixed(1)}% {isSafe ? '(Safe from Debarment)' : '(Still in Debarment Risk)'}
+                        {effectivePct.toFixed(1)}% ({effectiveAtt}/{held}) {isSafe ? '• Safe' : '• Debarment Risk'}
                       </span>
                     </div>
                     {bClasses > 0 && (

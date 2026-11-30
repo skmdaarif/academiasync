@@ -1,4 +1,5 @@
 import { DayOfWeek, TimeSlot, Course, AcademicHoliday, ScheduleOverride } from '../types';
+import { calculateEffectiveAttendance } from './attendanceMarks';
 
 export const DAYS_ORDER: DayOfWeek[] = [
   'Monday',
@@ -392,8 +393,11 @@ export function calculateAttendance(
   remainingClasses?: number,
   classesEndDate?: string
 ): AttendanceAnalysis {
-  const total = (course.totalClasses || 0) + (course.baselineClassesHeld || 0);
-  const attended = (course.attendedClasses || 0) + (course.baselineAttendedClasses || 0);
+  const effective = calculateEffectiveAttendance(course);
+  const total = effective.rawHeld;
+  const attended = effective.effectiveAttended;
+  const bonusPct = effective.bonusPercentage;
+  const extraRatio = bonusPct / 100;
 
   // Use course-specific goal if explicitly customized and higher than college minimum; otherwise inherits student's personal target
   const targetGoal = personalGoalPercentage !== undefined ? personalGoalPercentage : collegeMinRequirement;
@@ -402,6 +406,8 @@ export function calculateAttendance(
     : Math.max(targetGoal, collegeMinRequirement);
   const collegeTarget = collegeMinRequirement / 100;
   const personalTarget = effectivePersonalGoal / 100;
+  const effCollegeTarget = Math.max(0, collegeTarget - extraRatio);
+  const effPersonalTarget = Math.max(0, personalTarget - extraRatio);
 
   if (total === 0) {
     return {
@@ -426,33 +432,41 @@ export function calculateAttendance(
     };
   }
 
-  const currentRatio = attended / total;
-  const percentage = Math.round((attended / total) * 1000) / 10; // e.g. 88.5%
+  const percentage = effective.effectivePct; // Already factors in baselines, OD credits, and grace %
+  const currentRatio = Math.min(1, attended / total + extraRatio);
 
-  const isCollegeSafe = currentRatio >= collegeTarget;
-  const isPersonalGoalMet = currentRatio >= personalTarget;
+  const isCollegeSafe = currentRatio >= collegeTarget - 1e-9;
+  const isPersonalGoalMet = currentRatio >= personalTarget - 1e-9;
 
   // College Bunk Margins & Needed
-  const collegeSafeBunks = isCollegeSafe ? Math.max(0, Math.floor(attended / collegeTarget - total)) : 0;
+  const collegeSafeBunks = !isCollegeSafe
+    ? 0
+    : effCollegeTarget <= 0
+    ? (remainingClasses ?? 999)
+    : Math.max(0, Math.floor(attended / effCollegeTarget - total));
+
   let classesNeededForCollege = 0;
   if (!isCollegeSafe) {
-    if (collegeTarget >= 1.0) {
+    if (effCollegeTarget >= 1.0) {
       classesNeededForCollege = 999;
     } else {
-      classesNeededForCollege = Math.max(1, Math.ceil((collegeTarget * total - attended) / (1 - collegeTarget)));
+      classesNeededForCollege = Math.max(1, Math.ceil((effCollegeTarget * total - attended) / (1 - effCollegeTarget)));
     }
   }
 
   // Personal Goal Bunk Margins & Needed
-  const personalGoalSafeBunks = isPersonalGoalMet
-    ? Math.max(0, Math.floor(attended / personalTarget - total))
-    : 0;
+  const personalGoalSafeBunks = !isPersonalGoalMet
+    ? 0
+    : effPersonalTarget <= 0
+    ? (remainingClasses ?? 999)
+    : Math.max(0, Math.floor(attended / effPersonalTarget - total));
+
   let classesNeededForPersonalGoal = 0;
   if (!isPersonalGoalMet) {
-    if (personalTarget >= 1.0) {
+    if (effPersonalTarget >= 1.0) {
       classesNeededForPersonalGoal = 999;
     } else {
-      classesNeededForPersonalGoal = Math.max(1, Math.ceil((personalTarget * total - attended) / (1 - personalTarget)));
+      classesNeededForPersonalGoal = Math.max(1, Math.ceil((effPersonalTarget * total - attended) / (1 - effPersonalTarget)));
     }
   }
 
@@ -470,26 +484,26 @@ export function calculateAttendance(
   if (hasRemaining) {
     const finalTotal = total + remainingClasses!;
     const maxPossibleAttended = attended + remainingClasses!;
-    maxPossiblePercentage = Math.round((maxPossibleAttended / finalTotal) * 1000) / 10;
+    const maxPossibleRatio = Math.min(1, maxPossibleAttended / finalTotal + extraRatio);
+    maxPossiblePercentage = Math.round(maxPossibleRatio * 1000) / 10;
 
-    // Max missable out of remaining classes such that (attended + remaining - missable) / finalTotal >= collegeTarget
-    const rawCollegeMissable = Math.floor(attended + remainingClasses! - finalTotal * collegeTarget);
+    // Max missable out of remaining classes such that (attended + remaining - missable) / finalTotal + extraRatio >= target
+    const rawCollegeMissable = Math.floor(attended + remainingClasses! - finalTotal * effCollegeTarget);
     termCollegeSafeBunks = Math.max(0, Math.min(remainingClasses!, rawCollegeMissable));
 
-    const rawPersonalMissable = Math.floor(attended + remainingClasses! - finalTotal * personalTarget);
+    const rawPersonalMissable = Math.floor(attended + remainingClasses! - finalTotal * effPersonalTarget);
     termPersonalSafeBunks = Math.max(0, Math.min(remainingClasses!, rawPersonalMissable));
 
     // Feasibility Check: If below minimum and needed classes exceed remaining lectures
     if (!isCollegeSafe && classesNeededForCollege > remainingClasses!) {
       isDebarmentInevitable = true;
     }
-    // Check if even attending 100% of remaining classes fails college minimum
-    if ((maxPossibleAttended / finalTotal) < collegeTarget) {
+    if (maxPossibleRatio < collegeTarget - 1e-9) {
       isDebarmentInevitable = true;
     }
 
     // Personal Goal Feasibility Check:
-    if (classesNeededForPersonalGoal > remainingClasses! || (maxPossibleAttended / finalTotal) < personalTarget) {
+    if (classesNeededForPersonalGoal > remainingClasses! || maxPossibleRatio < personalTarget - 1e-9) {
       isPersonalGoalUnreachable = true;
     }
 
