@@ -40,6 +40,7 @@ interface AcademicPerformanceHubProps {
   onDeleteAssessmentItem: (itemId: string) => Promise<void>;
   onOpenSettings?: () => void;
   onOpenVault?: () => void;
+  initialCourseId?: string;
 }
 
 export function AcademicPerformanceHub({
@@ -50,6 +51,7 @@ export function AcademicPerformanceHub({
   onDeleteAssessmentItem,
   onOpenSettings,
   onOpenVault,
+  initialCourseId,
 }: AcademicPerformanceHubProps) {
   const theme = THEMES[state.theme] || THEMES['dark-slate'];
   const policy = useMemo(
@@ -67,7 +69,7 @@ export function AcademicPerformanceHub({
   const boundaries = useMemo(() => getGradeBoundariesForPolicy(policy), [policy]);
 
   const [selectedCourseId, setSelectedCourseId] = useState<string>(
-    state.courses[0]?.id || ''
+    () => initialCourseId || state.courses[0]?.id || ''
   );
 
   // Modal / Drawer state for adding or editing an assessment item
@@ -80,6 +82,10 @@ export function AcademicPerformanceHub({
     att: number;
     rule: EvaluationRuleType;
     weightMode: CaWeightMode;
+    mttWeightMode: CaWeightMode;
+    ettWeightMode: CaWeightMode;
+    separateMtt: boolean;
+    separateEtt: boolean;
     bestCount: number;
   }>({
     ca: 25,
@@ -88,6 +94,10 @@ export function AcademicPerformanceHub({
     att: 5,
     rule: 'all_mandatory',
     weightMode: 'equal',
+    mttWeightMode: 'equal',
+    ettWeightMode: 'equal',
+    separateMtt: false,
+    separateEtt: false,
     bestCount: 2,
   });
 
@@ -108,6 +118,8 @@ export function AcademicPerformanceHub({
         userId: user.id,
         caEvaluationRule: 'all_mandatory',
         caWeightMode: 'equal',
+        mttWeightMode: 'equal',
+        ettWeightMode: 'equal',
         caBestCount: 2,
         caWeightageTotal: 25,
         mttWeightageTotal: 20,
@@ -151,6 +163,10 @@ export function AcademicPerformanceHub({
       att: activeScheme?.attendanceWeightageTotal ?? 5,
       rule: activeScheme?.caEvaluationRule || 'all_mandatory',
       weightMode: activeScheme?.caWeightMode || 'equal',
+      mttWeightMode: activeScheme?.mttWeightMode || 'equal',
+      ettWeightMode: activeScheme?.ettWeightMode || 'equal',
+      separateMtt: Boolean(activeScheme?.hasSeparateTheoryPracticalMtt),
+      separateEtt: Boolean(activeScheme?.hasSeparateTheoryPracticalEtt),
       bestCount: activeScheme?.caBestCount || 2,
     });
     setIsEditingScheme(true);
@@ -164,30 +180,62 @@ export function AcademicPerformanceHub({
       courseId: activeCourse.id,
       caEvaluationRule: schemeWeights.rule,
       caWeightMode: schemeWeights.weightMode,
+      mttWeightMode: schemeWeights.mttWeightMode,
+      ettWeightMode: schemeWeights.ettWeightMode,
       caBestCount: schemeWeights.bestCount,
       caWeightageTotal: Number(schemeWeights.ca),
       mttWeightageTotal: Number(schemeWeights.mtt),
       ettWeightageTotal: Number(schemeWeights.ett),
       attendanceWeightageTotal: Number(schemeWeights.att),
+      hasSeparateTheoryPracticalMtt: schemeWeights.separateMtt,
+      hasSeparateTheoryPracticalEtt: schemeWeights.separateEtt,
       semesterNumber: activeCourse.semesterNumber || 1,
     });
     setIsEditingScheme(false);
   };
 
-  const handleDistributeCaWeightsEqually = async () => {
-    if (!activeCourse || !activeSummary) return;
-    const caItems = activeAssessments.filter((a) => a.category === 'continuous');
-    if (caItems.length === 0) return;
+  const getCategoryWeightMeta = (cat: 'continuous' | 'mid' | 'end') => {
+    if (!activeSummary) {
+      return { total: 25, mode: 'equal' as CaWeightMode, allocated: 0, label: 'CA' };
+    }
+    if (cat === 'mid') {
+      return {
+        total: activeSummary.mttWeightageTotal,
+        mode: activeSummary.mttWeightMode || 'equal',
+        allocated: activeSummary.allocatedMttWeightTotal ?? 0,
+        label: 'MTT',
+      };
+    }
+    if (cat === 'end') {
+      return {
+        total: activeSummary.ettWeightageTotal,
+        mode: activeSummary.ettWeightMode || 'equal',
+        allocated: activeSummary.allocatedEttWeightTotal ?? 0,
+        label: 'ETT',
+      };
+    }
+    return {
+      total: activeSummary.caWeightageTotal,
+      mode: activeSummary.caWeightMode || 'equal',
+      allocated: activeSummary.allocatedCaWeightTotal ?? 0,
+      label: 'CA',
+    };
+  };
 
-    const caTotal = activeSummary.caWeightageTotal;
-    const count = caItems.length;
-    const base = Math.round((caTotal / count) * 100) / 100;
+  const handleDistributeCategoryWeightsEqually = async (category: 'continuous' | 'mid' | 'end') => {
+    if (!activeCourse || !activeSummary) return;
+    const groupItems = activeAssessments.filter((a) => a.category === category);
+    if (groupItems.length === 0) return;
+
+    const { total } = getCategoryWeightMeta(category);
+    const count = groupItems.length;
+    const base = Math.round((total / count) * 100) / 100;
 
     await Promise.all(
-      caItems.map((item, idx) => {
+      groupItems.map((item, idx) => {
         const wt =
           idx === count - 1
-            ? Math.round((caTotal - base * (count - 1)) * 100) / 100
+            ? Math.round((total - base * (count - 1)) * 100) / 100
             : base;
         return onSaveAssessmentItem({
           ...item,
@@ -197,36 +245,39 @@ export function AcademicPerformanceHub({
     );
   };
 
-  const handleSwitchCaWeightMode = async (mode: CaWeightMode) => {
+  const handleSwitchWeightMode = async (category: 'continuous' | 'mid' | 'end', mode: CaWeightMode) => {
     if (!activeCourse || !activeSummary) return;
-    const caTotal = activeScheme?.caWeightageTotal ?? 25;
+    const { total, allocated } = getCategoryWeightMeta(category);
 
     await onSaveAssessmentScheme({
       id: activeScheme?.id || `sch_${Date.now()}`,
       userId: user.id,
       courseId: activeCourse.id,
       caEvaluationRule: activeScheme?.caEvaluationRule || 'all_mandatory',
-      caWeightMode: mode,
+      caWeightMode: category === 'continuous' ? mode : activeScheme?.caWeightMode || 'equal',
+      mttWeightMode: category === 'mid' ? mode : activeScheme?.mttWeightMode || 'equal',
+      ettWeightMode: category === 'end' ? mode : activeScheme?.ettWeightMode || 'equal',
       caBestCount: activeScheme?.caBestCount || 2,
-      caWeightageTotal: caTotal,
+      caWeightageTotal: activeScheme?.caWeightageTotal ?? 25,
       mttWeightageTotal: activeScheme?.mttWeightageTotal ?? 20,
       ettWeightageTotal: activeScheme?.ettWeightageTotal ?? 50,
       attendanceWeightageTotal: activeScheme?.attendanceWeightageTotal ?? 5,
+      hasSeparateTheoryPracticalMtt: Boolean(activeScheme?.hasSeparateTheoryPracticalMtt),
+      hasSeparateTheoryPracticalEtt: Boolean(activeScheme?.hasSeparateTheoryPracticalEtt),
       semesterNumber: activeCourse.semesterNumber || 1,
     });
 
-    // When entering custom mode, initialize legacy default weights linearly if they didn't sum to caTotal
+    // When entering custom mode, seed weights linearly if existing items didn't sum to category total
     if (mode === 'custom') {
-      const caItems = activeAssessments.filter((a) => a.category === 'continuous');
-      const allocated = activeSummary.allocatedCaWeightTotal ?? 0;
-      if (caItems.length > 0 && Math.abs(allocated - caTotal) > 0.05) {
-        const count = caItems.length;
-        const base = Math.round((caTotal / count) * 100) / 100;
+      const groupItems = activeAssessments.filter((a) => a.category === category);
+      if (groupItems.length > 0 && Math.abs(allocated - total) > 0.05) {
+        const count = groupItems.length;
+        const base = Math.round((total / count) * 100) / 100;
         await Promise.all(
-          caItems.map((item, idx) => {
+          groupItems.map((item, idx) => {
             const wt =
               idx === count - 1
-                ? Math.round((caTotal - base * (count - 1)) * 100) / 100
+                ? Math.round((total - base * (count - 1)) * 100) / 100
                 : base;
             return onSaveAssessmentItem({
               ...item,
@@ -236,13 +287,13 @@ export function AcademicPerformanceHub({
         );
       }
       setEditingItem((prev) => {
-        if (!prev || prev.category !== 'continuous') return prev;
-        const count = Math.max(1, caItems.length + (prev.id ? 0 : 1));
-        const fallbackWt = Math.round((caTotal / count) * 100) / 100;
+        if (!prev || prev.category !== category) return prev;
+        const count = Math.max(1, groupItems.length + (prev.id ? 0 : 1));
+        const fallbackWt = Math.round((total / count) * 100) / 100;
         return {
           ...prev,
           weightagePercent:
-            prev.weightagePercent !== undefined && Math.abs(allocated - caTotal) <= 0.05
+            prev.weightagePercent !== undefined && Math.abs(allocated - total) <= 0.05
               ? prev.weightagePercent
               : fallbackWt,
         };
@@ -250,20 +301,31 @@ export function AcademicPerformanceHub({
     }
   };
 
-  const handleOpenNewCaModal = () => {
+  const handleOpenNewModal = (category: 'continuous' | 'mid' | 'end', tag: 'theory' | 'practical' | 'general' = 'general') => {
     if (!activeSummary) return;
-    const caTotal = activeSummary.caWeightageTotal;
-    const existingCount = activeSummary.caEvaluatedItems.length;
-    const weightMode = activeSummary.caWeightMode || 'equal';
+    const { total, mode, allocated } = getCategoryWeightMeta(category);
+    const existingCount =
+      category === 'continuous'
+        ? activeSummary.caEvaluatedItems.length
+        : category === 'mid'
+        ? activeSummary.mttEvaluatedItems.length
+        : activeSummary.ettEvaluatedItems.length;
+
     const defaultWeight =
-      weightMode === 'custom'
-        ? Math.max(0, Math.round((caTotal - (activeSummary.allocatedCaWeightTotal ?? 0)) * 100) / 100)
-        : Math.round((caTotal / (existingCount + 1)) * 100) / 100;
+      mode === 'custom'
+        ? Math.max(0, Math.round((total - allocated) * 100) / 100)
+        : category === 'continuous'
+        ? Math.round((total / (existingCount + 1)) * 100) / 100
+        : undefined;
+
+    const titlePrefix = category === 'mid' ? 'Mid-Term' : category === 'end' ? 'End-Term' : 'CA';
+    const tagLabel = tag === 'practical' ? 'Practical' : tag === 'theory' ? 'Theory' : '';
 
     setEditingItem({
-      category: 'continuous',
-      customTitle: `CA ${existingCount + 1}`,
-      rawMaxMarks: 30,
+      category,
+      customTitle: category === 'continuous' ? `CA ${existingCount + 1}` : `${titlePrefix} ${tagLabel}`.trim(),
+      componentTag: tag,
+      rawMaxMarks: category === 'end' ? (tag === 'practical' ? 50 : 100) : category === 'mid' ? 50 : 30,
       weightagePercent: defaultWeight,
     });
   };
@@ -603,7 +665,7 @@ export function AcademicPerformanceHub({
                   </p>
                 </div>
                 <button
-                  onClick={handleOpenNewCaModal}
+                  onClick={() => handleOpenNewModal('continuous')}
                   className="px-3 py-1.5 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 transition-colors flex items-center gap-1.5 shadow-sm"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -640,14 +702,14 @@ export function AcademicPerformanceHub({
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={handleDistributeCaWeightsEqually}
+                            onClick={() => handleDistributeCategoryWeightsEqually('continuous')}
                             className="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 text-white font-semibold transition-colors"
                           >
                             Split Equally
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleSwitchCaWeightMode('equal')}
+                            onClick={() => handleSwitchWeightMode('continuous', 'equal')}
                             className="px-2 py-0.5 rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 font-semibold transition-colors"
                           >
                             Use Linear Mode
@@ -661,7 +723,7 @@ export function AcademicPerformanceHub({
                         </span>
                         <button
                           type="button"
-                          onClick={() => handleSwitchCaWeightMode('custom')}
+                          onClick={() => handleSwitchWeightMode('continuous', 'custom')}
                           className="px-2 py-0.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 font-semibold transition-colors"
                         >
                           Customize Per-CA Weights
@@ -763,24 +825,126 @@ export function AcademicPerformanceHub({
               className="p-6 rounded-3xl border shadow-xl relative"
               style={{ backgroundColor: theme.cardBg, borderColor: theme.cardBorder }}
             >
-              <div className="flex items-center justify-between mb-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
                 <div>
                   <h3 className="text-base font-bold text-white flex items-center gap-2">
                     <Calendar className="w-4 h-4 text-cyan-400" />
                     Examinations: Theory & Practical Splits
                   </h3>
                   <p className="text-xs text-slate-400">
-                    Supports integrated courses with distinct Theory papers and Practical lab vivas.
+                    MTT ({activeSummary.mttScoreAchieved.toFixed(1).replace(/\.0$/, '')} / {activeSummary.mttWeightageTotal}) • ETT ({activeSummary.ettScoreAchieved.toFixed(1).replace(/\.0$/, '')} / {activeSummary.ettWeightageTotal}) Marks
                   </p>
                 </div>
-                <button
-                  onClick={() => setEditingItem({ category: 'mid', customTitle: 'Mid-Term Theory', rawMaxMarks: 50, componentTag: 'theory' })}
-                  className="px-3 py-1.5 rounded-xl text-xs font-bold text-white bg-cyan-600 hover:bg-cyan-500 transition-colors flex items-center gap-1.5 shadow-sm"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  Add Exam Component
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    onClick={() => handleOpenNewModal('mid', 'theory')}
+                    className="px-2.5 py-1.5 rounded-xl text-xs font-bold text-white bg-cyan-600 hover:bg-cyan-500 transition-colors flex items-center gap-1 shadow-sm"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add MTT
+                  </button>
+                  <button
+                    onClick={() => handleOpenNewModal('end', 'theory')}
+                    className="px-2.5 py-1.5 rounded-xl text-xs font-bold text-white bg-purple-600 hover:bg-purple-500 transition-colors flex items-center gap-1 shadow-sm"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add ETT
+                  </button>
+                  {(activeScheme?.hasSeparateTheoryPracticalMtt || activeScheme?.hasSeparateTheoryPracticalEtt) && (
+                    <button
+                      onClick={() =>
+                        handleOpenNewModal(
+                          activeScheme?.hasSeparateTheoryPracticalEtt ? 'end' : 'mid',
+                          'practical'
+                        )
+                      }
+                      className="px-2.5 py-1.5 rounded-xl text-xs font-bold text-cyan-200 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 transition-colors flex items-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Add Practical
+                    </button>
+                  )}
+                </div>
               </div>
+
+              {/* MTT / ETT Weight Distribution Strips */}
+              {([
+                {
+                  cat: 'mid' as const,
+                  label: 'MTT',
+                  items: activeSummary.mttEvaluatedItems,
+                  total: activeSummary.mttWeightageTotal,
+                  mode: activeSummary.mttWeightMode || 'equal',
+                  allocated: activeSummary.allocatedMttWeightTotal ?? 0,
+                },
+                {
+                  cat: 'end' as const,
+                  label: 'ETT',
+                  items: activeSummary.ettEvaluatedItems,
+                  total: activeSummary.ettWeightageTotal,
+                  mode: activeSummary.ettWeightMode || 'equal',
+                  allocated: activeSummary.allocatedEttWeightTotal ?? 0,
+                },
+              ]).map((grp) => {
+                if (grp.items.length === 0) return null;
+                const isCustom = grp.mode === 'custom';
+                const diff = Math.round((grp.allocated - grp.total) * 100) / 100;
+                const isBalanced = Math.abs(diff) < 0.05;
+                const equalShare = Math.round((grp.total / grp.items.length) * 100) / 100;
+
+                return (
+                  <div
+                    key={grp.cat}
+                    className={`mb-2.5 px-3 py-2 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                      isCustom
+                        ? isBalanced
+                          ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-300'
+                          : diff < 0
+                          ? 'bg-amber-500/10 border-amber-500/25 text-amber-300'
+                          : 'bg-rose-500/10 border-rose-500/25 text-rose-300'
+                        : 'bg-white/[0.03] border-white/10 text-slate-300'
+                    }`}
+                  >
+                    {isCustom ? (
+                      <>
+                        <span>
+                          {grp.label} Custom Split: <strong className="font-mono">{grp.allocated} / {grp.total}</strong> marks allocated
+                          {!isBalanced && (diff < 0 ? ` (${Math.abs(diff)} remaining)` : ` (+${diff} over target)`)}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleDistributeCategoryWeightsEqually(grp.cat)}
+                            className="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 text-white font-semibold transition-colors"
+                          >
+                            Split Equally
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSwitchWeightMode(grp.cat, 'equal')}
+                            className="px-2 py-0.5 rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 font-semibold transition-colors"
+                          >
+                            Use Equal Split
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <span>
+                          {grp.label} Equal Split: <strong className="font-mono text-cyan-300">{equalShare}</strong> marks per component ({grp.total} ÷ {grp.items.length})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleSwitchWeightMode(grp.cat, 'custom')}
+                          className="px-2 py-0.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 font-semibold transition-colors"
+                        >
+                          Customize {grp.label} Weights
+                        </button>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
 
               {activeSummary.mttEvaluatedItems.length === 0 && activeSummary.ettEvaluatedItems.length === 0 ? (
                 <div className="p-6 rounded-2xl bg-white/5 border border-white/5 text-center text-xs text-slate-400">
@@ -788,7 +952,9 @@ export function AcademicPerformanceHub({
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {[...activeSummary.mttEvaluatedItems, ...activeSummary.ettEvaluatedItems].map((comp) => (
+                  {[...activeSummary.mttEvaluatedItems, ...activeSummary.ettEvaluatedItems].map((comp) => {
+                    const effWt = comp.effectiveWeightage ?? comp.item.weightagePercent ?? (comp.item.category === 'mid' ? activeSummary.mttWeightageTotal : activeSummary.ettWeightageTotal);
+                    return (
                     <div
                       key={comp.item.id}
                       className="p-3.5 rounded-2xl bg-black/30 border border-white/10 flex items-center justify-between"
@@ -808,6 +974,7 @@ export function AcademicPerformanceHub({
                           </div>
                           <p className="text-xs text-slate-400 mt-0.5">
                             {comp.item.examDate ? `${comp.item.examDate}` : 'Date unassigned'}
+                            {` • Max: ${comp.item.rawMaxMarks} • Weight: ${effWt} marks`}
                             {comp.item.roomOrLab && ` • Room: ${comp.item.roomOrLab}`}
                             {comp.item.seatNumber && ` • Seat: ${comp.item.seatNumber}`}
                           </p>
@@ -820,7 +987,9 @@ export function AcademicPerformanceHub({
                             {comp.item.score !== undefined ? `${comp.item.score} / ${comp.item.rawMaxMarks}` : 'Upcoming'}
                           </div>
                           <div className="text-[10px] text-slate-400 font-mono">
-                            {comp.item.score !== undefined ? `${comp.scorePercentage.toFixed(1)}%` : `Weight: ${comp.item.weightagePercent ?? (comp.item.category === 'mid' ? activeSummary.mttWeightageTotal : activeSummary.ettWeightageTotal)}%`}
+                            {comp.item.score !== undefined
+                              ? `${comp.scorePercentage.toFixed(1)}% (${comp.weightedScoreAchieved.toFixed(2).replace(/\.00$/, '')} / ${effWt} wt)`
+                              : `Weight: ${effWt} marks`}
                           </div>
                         </div>
 
@@ -840,7 +1009,8 @@ export function AcademicPerformanceHub({
                         </div>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -959,9 +1129,14 @@ export function AcademicPerformanceHub({
                 {whatIfExamScore !== null && (
                   <div className="p-3 rounded-xl bg-white/5 border border-white/5 text-xs space-y-1">
                     {(() => {
-                      const ettWeight = activeSummary.ettWeightageTotal ?? 50;
-                      const ettContr = (whatIfExamScore / 100) * ettWeight;
-                      const totalSim = activeSummary.caScoreAchieved + activeSummary.mttScoreAchieved + activeSummary.attendanceMarksAwarded + ettContr;
+                      const remainingEttWeight = activeSummary.ettRemainingWeightTotal ?? activeSummary.ettWeightageTotal ?? 50;
+                      const ettContr = (whatIfExamScore / 100) * remainingEttWeight;
+                      const totalSim =
+                        activeSummary.caScoreAchieved +
+                        activeSummary.mttScoreAchieved +
+                        activeSummary.attendanceMarksAwarded +
+                        activeSummary.ettScoreAchieved +
+                        ettContr;
                       const simBound = boundaries.find((b) => totalSim >= b.minPercentage) || boundaries[boundaries.length - 1];
 
                       return (
@@ -1154,6 +1329,87 @@ export function AcademicPerformanceHub({
                 </div>
               </div>
 
+              {/* MTT & ETT Theory / Practical Weight Distribution */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/10 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-300">MTT Split Mode</span>
+                    <label className="flex items-center gap-1.5 text-[10px] text-cyan-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={schemeWeights.separateMtt}
+                        onChange={(e) => setSchemeWeights({ ...schemeWeights, separateMtt: e.target.checked })}
+                        className="rounded border-white/20 bg-white/5 text-cyan-500"
+                      />
+                      Theory + Practical
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSchemeWeights({ ...schemeWeights, mttWeightMode: 'equal' })}
+                      className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border ${
+                        schemeWeights.mttWeightMode === 'equal'
+                          ? 'bg-cyan-500/20 text-cyan-200 border-cyan-500/40'
+                          : 'bg-white/5 text-slate-400 border-white/5'
+                      }`}
+                    >
+                      Equal Split
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSchemeWeights({ ...schemeWeights, mttWeightMode: 'custom' })}
+                      className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border ${
+                        schemeWeights.mttWeightMode === 'custom'
+                          ? 'bg-cyan-500/20 text-cyan-200 border-cyan-500/40'
+                          : 'bg-white/5 text-slate-400 border-white/5'
+                      }`}
+                    >
+                      Custom Marks
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/10 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-300">ETT Split Mode</span>
+                    <label className="flex items-center gap-1.5 text-[10px] text-purple-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={schemeWeights.separateEtt}
+                        onChange={(e) => setSchemeWeights({ ...schemeWeights, separateEtt: e.target.checked })}
+                        className="rounded border-white/20 bg-white/5 text-purple-500"
+                      />
+                      Theory + Practical
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSchemeWeights({ ...schemeWeights, ettWeightMode: 'equal' })}
+                      className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border ${
+                        schemeWeights.ettWeightMode === 'equal'
+                          ? 'bg-purple-500/20 text-purple-200 border-purple-500/40'
+                          : 'bg-white/5 text-slate-400 border-white/5'
+                      }`}
+                    >
+                      Equal Split
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSchemeWeights({ ...schemeWeights, ettWeightMode: 'custom' })}
+                      className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border ${
+                        schemeWeights.ettWeightMode === 'custom'
+                          ? 'bg-purple-500/20 text-purple-200 border-purple-500/40'
+                          : 'bg-white/5 text-slate-400 border-white/5'
+                      }`}
+                    >
+                      Custom Marks
+                    </button>
+                  </div>
+                </div>
+              </div>
+
               {/* Weight Distribution Grid */}
               <div>
                 <label className="block text-xs font-semibold text-slate-300 mb-2">
@@ -1333,27 +1589,34 @@ export function AcademicPerformanceHub({
                 </div>
               </div>
 
-              {editingItem.category === 'continuous' && activeSummary && (() => {
-                const caTotal = activeSummary.caWeightageTotal;
-                const isCustom = activeSummary.caWeightMode === 'custom';
-                const otherAllocated = activeSummary.caEvaluatedItems
+              {(editingItem.category === 'continuous' || editingItem.category === 'mid' || editingItem.category === 'end') && activeSummary && (() => {
+                const cat = editingItem.category || 'continuous';
+                const { total: catTotal, mode: catMode, label: catLabel } = getCategoryWeightMeta(cat);
+                const isCustom = catMode === 'custom';
+                const groupEvaluated =
+                  cat === 'mid'
+                    ? activeSummary.mttEvaluatedItems
+                    : cat === 'end'
+                    ? activeSummary.ettEvaluatedItems
+                    : activeSummary.caEvaluatedItems;
+                const otherAllocated = groupEvaluated
                   .filter((c) => c.item.id !== editingItem.id)
                   .reduce((sum, c) => sum + (c.item.weightagePercent ?? 0), 0);
                 const currentEntered = editingItem.weightagePercent ?? 0;
                 const projectedAllocated = Math.round((otherAllocated + currentEntered) * 100) / 100;
-                const existingCount = activeSummary.caEvaluatedItems.length + (editingItem.id ? 0 : 1);
-                const autoShare = Math.round((caTotal / Math.max(1, existingCount)) * 100) / 100;
+                const existingCount = groupEvaluated.length + (editingItem.id ? 0 : 1);
+                const autoShare = Math.round((catTotal / Math.max(1, existingCount)) * 100) / 100;
 
                 return (
                   <div className="p-3 rounded-2xl bg-white/[0.04] border border-white/10 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <label className="block text-xs font-semibold text-slate-200">
-                        CA Weightage (Marks out of {caTotal})
+                        {catLabel} Weightage (Marks out of {catTotal})
                       </label>
                       {!isCustom && (
                         <button
                           type="button"
-                          onClick={() => handleSwitchCaWeightMode('custom')}
+                          onClick={() => handleSwitchWeightMode(cat, 'custom')}
                           className="text-[11px] font-semibold text-indigo-300 hover:text-indigo-200 underline"
                         >
                           Switch to Custom Weights
@@ -1367,8 +1630,8 @@ export function AcademicPerformanceHub({
                           type="number"
                           step="0.5"
                           min="0"
-                          max={caTotal}
-                          placeholder="e.g. 10 or 5"
+                          max={catTotal}
+                          placeholder={cat === 'end' ? 'e.g. 30 or 20' : 'e.g. 10 or 5'}
                           value={editingItem.weightagePercent !== undefined ? editingItem.weightagePercent : ''}
                           onChange={(e) =>
                             setEditingItem({
@@ -1379,31 +1642,33 @@ export function AcademicPerformanceHub({
                           className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white font-mono text-xs focus:outline-none"
                         />
                         <p className={`text-[11px] ${
-                          Math.abs(projectedAllocated - caTotal) < 0.05
+                          Math.abs(projectedAllocated - catTotal) < 0.05
                             ? 'text-emerald-300'
-                            : projectedAllocated > caTotal
+                            : projectedAllocated > catTotal
                             ? 'text-rose-300'
                             : 'text-slate-400'
                         }`}>
-                          Allocated across CAs with this value: <strong className="font-mono">{projectedAllocated} / {caTotal}</strong> marks
-                          {projectedAllocated > caTotal ? ' (exceeds total CA weightage)' : ''}
+                          Allocated across {catLabel}s with this value: <strong className="font-mono">{projectedAllocated} / {catTotal}</strong> marks
+                          {projectedAllocated > catTotal ? ` (exceeds total ${catLabel} weightage)` : ''}
                         </p>
                       </>
                     ) : (
                       <p className="text-[11px] text-slate-400">
-                        Linear split active: automatically divides {caTotal} marks equally across counted CAs (currently ~<strong className="font-mono text-indigo-300">{autoShare} marks</strong> each).
+                        Equal split active: automatically divides {catTotal} marks evenly across {catLabel === 'CA' ? 'counted CAs' : `${catLabel} components`} (currently ~<strong className="font-mono text-indigo-300">{autoShare} marks</strong> each).
                       </p>
                     )}
 
-                    <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-300 pt-1 select-none">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(editingItem.isCompulsory)}
-                        onChange={(e) => setEditingItem({ ...editingItem, isCompulsory: e.target.checked })}
-                        className="rounded border-white/20 bg-white/5 text-indigo-500 focus:ring-0"
-                      />
-                      <span>Mark as Compulsory Assessment (cannot be dropped by Best N rule)</span>
-                    </label>
+                    {cat === 'continuous' && (
+                      <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-300 pt-1 select-none">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(editingItem.isCompulsory)}
+                          onChange={(e) => setEditingItem({ ...editingItem, isCompulsory: e.target.checked })}
+                          className="rounded border-white/20 bg-white/5 text-indigo-500 focus:ring-0"
+                        />
+                        <span>Mark as Compulsory Assessment (cannot be dropped by Best N rule)</span>
+                      </label>
+                    )}
                   </div>
                 );
               })()}

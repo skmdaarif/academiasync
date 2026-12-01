@@ -84,6 +84,9 @@ export function AddModal({
   const [taskPriority, setTaskPriority] = useState<TaskPriority>('medium');
   const [taskCategory, setTaskCategory] = useState<TaskCategory>('assignment');
   const [taskSubmissionUrl, setTaskSubmissionUrl] = useState('');
+  const [taskCaComponentId, setTaskCaComponentId] = useState('');
+  const [taskScoreObtained, setTaskScoreObtained] = useState('');
+  const [taskMaxScore, setTaskMaxScore] = useState('');
   const [subtaskInputs, setSubtaskInputs] = useState<string[]>(['']);
 
   // Exam Form State
@@ -233,6 +236,9 @@ export function AddModal({
       status: 'todo',
       category: taskCategory,
       submissionUrl: taskSubmissionUrl.trim() || undefined,
+      caComponentId: taskCaComponentId.trim() || undefined,
+      scoreObtained: taskScoreObtained !== '' ? parseFloat(taskScoreObtained) : undefined,
+      maxScore: taskMaxScore !== '' ? parseFloat(taskMaxScore) : undefined,
       subtasks: validSubtasks.length > 0 ? validSubtasks : undefined,
     });
     onClose();
@@ -698,6 +704,40 @@ export function AddModal({
                 onChange={(e) => setTaskSubmissionUrl(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white placeholder:text-slate-500 text-xs focus:outline-none"
               />
+            </div>
+
+            {/* Optional CA Assessment Link */}
+            <div className="p-3 rounded-2xl bg-indigo-500/5 border border-indigo-500/15 space-y-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold text-indigo-300">CA Assessment Tag (Optional — syncs to Academics)</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  placeholder="CA Label (e.g. CA 1)"
+                  value={taskCaComponentId}
+                  onChange={(e) => setTaskCaComponentId(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/10 text-white text-xs focus:outline-none"
+                />
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  placeholder="Score (optional)"
+                  value={taskScoreObtained}
+                  onChange={(e) => setTaskScoreObtained(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/10 text-white font-mono text-xs focus:outline-none"
+                />
+                <input
+                  type="number"
+                  step="0.5"
+                  min="1"
+                  placeholder="Max Marks (e.g. 30)"
+                  value={taskMaxScore}
+                  onChange={(e) => setTaskMaxScore(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/10 text-white font-mono text-xs focus:outline-none"
+                />
+              </div>
             </div>
 
             {/* Subtasks Checklist */}

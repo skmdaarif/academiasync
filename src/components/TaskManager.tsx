@@ -859,6 +859,11 @@ function TaskCard({
               <span>Score: {task.scoreObtained}/{task.maxScore || 100}</span>
             </span>
           )}
+          {task.courseId && task.caComponentId && task.maxScore && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-cyan-500/10 text-cyan-300 border border-cyan-500/20">
+              <span>Synced to Academics</span>
+            </span>
+          )}
         </div>
       )}
 

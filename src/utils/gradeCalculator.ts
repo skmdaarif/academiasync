@@ -175,28 +175,46 @@ export function evaluateContinuousAssessments(
 function evaluateExamGroup(
   items: AssessmentItem[],
   category: 'mid' | 'end',
-  totalCategoryWeight: number
-): { evaluated: EvaluatedComponent[]; scoreAchieved: number } {
+  totalCategoryWeight: number,
+  weightMode: CaWeightMode = 'equal'
+): {
+  evaluated: EvaluatedComponent[];
+  scoreAchieved: number;
+  allocatedWeightTotal: number;
+  scoredWeightTotal: number;
+} {
   const group = items.filter((i) => i.category === category);
   if (group.length === 0) {
-    return { evaluated: [], scoreAchieved: 0 };
+    return { evaluated: [], scoreAchieved: 0, allocatedWeightTotal: 0, scoredWeightTotal: 0 };
   }
 
   let scoreAchieved = 0;
+  let allocatedWeightTotal = 0;
+  let scoredWeightTotal = 0;
+
   const evaluated: EvaluatedComponent[] = group.map((item) => {
     const rawMax = Math.max(1, item.rawMaxMarks || 100);
-    const score = item.score !== undefined && item.score !== null ? Math.max(0, item.score) : 0;
+    const hasScore = item.score !== undefined && item.score !== null;
+    const score = hasScore ? Math.max(0, item.score!) : 0;
     const scorePercentage = (score / rawMax) * 100;
-    const weight = item.weightagePercent !== undefined && item.weightagePercent !== null
-      ? item.weightagePercent
-      : totalCategoryWeight / Math.max(1, group.length);
+    const rawWeight = Math.max(0, item.weightagePercent ?? 0);
+    allocatedWeightTotal += rawWeight;
 
-    const weightedScoreAchieved = (scorePercentage / 100) * weight;
+    const effectiveWeight =
+      weightMode === 'equal'
+        ? totalCategoryWeight / Math.max(1, group.length)
+        : rawWeight;
+
+    const weightedScoreAchieved = hasScore ? (scorePercentage / 100) * effectiveWeight : 0;
     scoreAchieved += weightedScoreAchieved;
+    if (hasScore) {
+      scoredWeightTotal += effectiveWeight;
+    }
 
     return {
       item,
       scorePercentage: Math.round(scorePercentage * 100) / 100,
+      effectiveWeightage: Math.round(effectiveWeight * 100) / 100,
       weightedScoreAchieved: Math.round(weightedScoreAchieved * 100) / 100,
       isCounted: true,
     };
@@ -205,6 +223,8 @@ function evaluateExamGroup(
   return {
     evaluated,
     scoreAchieved: Math.round(scoreAchieved * 100) / 100,
+    allocatedWeightTotal: Math.round(allocatedWeightTotal * 100) / 100,
+    scoredWeightTotal: Math.round(scoredWeightTotal * 100) / 100,
   };
 }
 
@@ -226,7 +246,9 @@ export function calculateCourseGradeSummary(
   const caWeightTotal = scheme.caWeightageTotal ?? 25;
   const caWeightMode: CaWeightMode = scheme.caWeightMode || 'equal';
   const mttWeightTotal = scheme.mttWeightageTotal ?? 20;
+  const mttWeightMode: CaWeightMode = scheme.mttWeightMode || 'equal';
   const ettWeightTotal = scheme.ettWeightageTotal ?? 50;
+  const ettWeightMode: CaWeightMode = scheme.ettWeightMode || 'equal';
 
   // Normalized attendance score to match attendanceWeightageTotal
   const attendanceWeight = scheme.attendanceWeightageTotal ?? 5;
@@ -244,10 +266,10 @@ export function calculateCourseGradeSummary(
   );
 
   // 3. Mid-Terms (MTTs) - Theory / Practical
-  const mttRes = evaluateExamGroup(items, 'mid', mttWeightTotal);
+  const mttRes = evaluateExamGroup(items, 'mid', mttWeightTotal, mttWeightMode);
 
   // 4. End-Terms (ETTs) - Theory / Practical
-  const ettRes = evaluateExamGroup(items, 'end', ettWeightTotal);
+  const ettRes = evaluateExamGroup(items, 'end', ettWeightTotal, ettWeightMode);
 
   // 5. Internals Evaluation (CAs + MTT + Attendance)
   const totalInternalWeight = caWeightTotal + mttWeightTotal + attendanceWeight;
@@ -259,21 +281,20 @@ export function calculateCourseGradeSummary(
   // 6. Overall Course Totals
   const totalCourseScoreAchieved = Math.round((currentInternalScore + ettRes.scoreAchieved) * 100) / 100;
 
-  // Calculate weight of declared components (count only scored CAs so pending CAs don't deflate projection)
+  // Calculate weight of declared components (count only scored CAs, MTTs, and ETTs so upcoming papers don't deflate projection)
   const scoredCaWeight = caRes.evaluated.reduce((sum, comp) => {
     if (!comp.isCounted) return sum;
     const hasScore = comp.item.score !== undefined && comp.item.score !== null;
     return hasScore ? sum + (comp.effectiveWeightage ?? comp.item.weightagePercent ?? 0) : sum;
   }, 0);
 
-  let declaredWeight = attendanceWeight + scoredCaWeight;
-  if (mttRes.evaluated.some((e) => e.item.status === 'declared' || e.item.score !== undefined)) {
-    declaredWeight += mttWeightTotal;
-  }
-  if (ettRes.evaluated.some((e) => e.item.status === 'declared' || e.item.score !== undefined)) {
-    declaredWeight += ettWeightTotal;
-  }
+  let declaredWeight = attendanceWeight + scoredCaWeight + mttRes.scoredWeightTotal + ettRes.scoredWeightTotal;
   declaredWeight = Math.round(declaredWeight * 100) / 100;
+
+  const ettRemainingWeightTotal = Math.max(
+    0,
+    Math.round((ettWeightTotal - ettRes.scoredWeightTotal) * 100) / 100
+  );
 
   // Projected overall percentage
   const projectedPercentage = declaredWeight > 0
@@ -297,9 +318,15 @@ export function calculateCourseGradeSummary(
     mttEvaluatedItems: mttRes.evaluated,
     mttScoreAchieved: mttRes.scoreAchieved,
     mttWeightageTotal: mttWeightTotal,
+    mttWeightMode,
+    allocatedMttWeightTotal: mttRes.allocatedWeightTotal,
     ettEvaluatedItems: ettRes.evaluated,
     ettScoreAchieved: ettRes.scoreAchieved,
     ettWeightageTotal: ettWeightTotal,
+    ettWeightMode,
+    allocatedEttWeightTotal: ettRes.allocatedWeightTotal,
+    ettScoredWeightTotal: ettRes.scoredWeightTotal,
+    ettRemainingWeightTotal,
     currentInternalScorePct: Math.round(currentInternalScorePct * 100) / 100,
     isEligibleForFinals,
     totalCourseScoreAchieved,
@@ -326,11 +353,15 @@ export function calculateReverseTargetMarks(
 
   const targetMinPct = targetBoundary.minPercentage;
 
-  // Locked internal score = CAs achieved + MTT achieved + Attendance achieved
-  const lockedInternalScore = summary.caScoreAchieved + summary.mttScoreAchieved + summary.attendanceMarksAwarded;
+  // Locked score = CAs achieved + MTT achieved + Attendance achieved + any already-scored ETT component (e.g. Practical)
+  const lockedInternalScore =
+    summary.caScoreAchieved +
+    summary.mttScoreAchieved +
+    summary.attendanceMarksAwarded +
+    (summary.ettScoreAchieved || 0);
 
-  // Remaining weight is usually ETT weightage
-  const remainingWeight = summary.ettWeightageTotal ?? 50;
+  // Remaining weight is ungraded ETT weightage (defaults to full ETT weight when none scored yet)
+  const remainingWeight = summary.ettRemainingWeightTotal ?? (summary.ettWeightageTotal ?? 50);
   const rawMax = targetExamItem ? targetExamItem.rawMaxMarks : 100;
 
   // Target overall points needed = targetMinPct

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { UserAccount, StudentData } from '../types';
 import { THEMES } from '../styles/themes';
 import { calculateOverallAttendanceSummary } from '../utils/attendanceMarks';
+import { getLocalDateString } from '../utils/timeUtils';
 import { X, Sparkles, CheckCircle2, ArrowRight, ShieldCheck, FileText } from 'lucide-react';
 
 interface PromoteSemesterModalProps {
@@ -10,7 +11,14 @@ interface PromoteSemesterModalProps {
   onClose: () => void;
   onPromote: (
     nextSemesterNumber: number,
-    summary: { finalAttendancePct?: number; creditsEarned: number; sgpa?: number; notes?: string }
+    summary: {
+      finalAttendancePct?: number;
+      creditsEarned: number;
+      sgpa?: number;
+      notes?: string;
+      newSemesterStartDate?: string;
+      newClassesEndDate?: string;
+    }
   ) => Promise<void>;
   onOpenPdfScanner?: () => void;
 }
@@ -43,11 +51,17 @@ export function PromoteSemesterModal({
   const [creditsEarned, setCreditsEarned] = useState(calculatedCredits || 20);
   const [sgpa, setSgpa] = useState('');
   const [notes, setNotes] = useState('');
+  const [newSemesterStartDate, setNewSemesterStartDate] = useState(getLocalDateString());
+  const [newClassesEndDate, setNewClassesEndDate] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
 
   const handleConfirm = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (newSemesterStartDate && newClassesEndDate && newClassesEndDate < newSemesterStartDate) {
+      setError('New Classes End Date cannot be earlier than New Semester Start Date.');
+      return;
+    }
     setIsSubmitting(true);
     setError('');
 
@@ -58,6 +72,8 @@ export function PromoteSemesterModal({
         creditsEarned: Number(creditsEarned) || 0,
         sgpa: !isNaN(parsedSgpa) && parsedSgpa > 0 ? parsedSgpa : undefined,
         notes: notes.trim() || undefined,
+        newSemesterStartDate: newSemesterStartDate || getLocalDateString(),
+        newClassesEndDate: newClassesEndDate || undefined,
       });
       onClose();
     } catch (err: any) {
@@ -191,6 +207,32 @@ export function PromoteSemesterModal({
                 placeholder="e.g. Cleared all subjects"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white text-xs focus:outline-none focus:border-indigo-400"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                Sem {nextSemNumber} Start Date
+              </label>
+              <input
+                type="date"
+                value={newSemesterStartDate}
+                onChange={(e) => setNewSemesterStartDate(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white text-xs focus:outline-none focus:border-indigo-400"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                Sem {nextSemNumber} Classes End Date (Optional)
+              </label>
+              <input
+                type="date"
+                value={newClassesEndDate}
+                min={newSemesterStartDate || undefined}
+                onChange={(e) => setNewClassesEndDate(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white text-xs focus:outline-none focus:border-indigo-400"
               />
             </div>

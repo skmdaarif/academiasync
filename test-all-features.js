@@ -290,6 +290,8 @@ db.exec(`
     course_id TEXT NOT NULL,
     ca_evaluation_rule TEXT DEFAULT 'all_mandatory',
     ca_weight_mode TEXT DEFAULT 'equal',
+    mtt_weight_mode TEXT DEFAULT 'equal',
+    ett_weight_mode TEXT DEFAULT 'equal',
     ca_best_count INTEGER DEFAULT 2,
     ca_weightage_total REAL DEFAULT 25.0
   );
@@ -374,27 +376,47 @@ assert.strictEqual(userAuth.pin, '928174');
 assert.notStrictEqual(userAuth.pin, '000000', 'Invalid PIN must be rejected');
 console.log('  ✓ PIN and security authorization credentials verified');
 
-// Custom CA Weightage Distribution Scheme & Items Persistence
+// Custom CA & Theory/Practical ETT Weightage Scheme & Items Persistence
 db.prepare(`
-  INSERT INTO course_assessment_schemes (id, user_id, course_id, ca_evaluation_rule, ca_weight_mode, ca_best_count, ca_weightage_total)
-  VALUES (?, ?, ?, ?, ?, ?, ?)
-`).run('sch_1', userId, 'c1', 'all_mandatory', 'custom', 2, 25.0);
+  INSERT INTO course_assessment_schemes (id, user_id, course_id, ca_evaluation_rule, ca_weight_mode, mtt_weight_mode, ett_weight_mode, ca_best_count, ca_weightage_total)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+`).run('sch_1', userId, 'c1', 'all_mandatory', 'custom', 'equal', 'custom', 2, 25.0);
 
 db.prepare(`
   INSERT INTO assessment_items (id, user_id, course_id, scheme_id, category, custom_title, raw_max_marks, score, weightage_percent)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?, ?)
 `).run(
   'ca_1', userId, 'c1', 'sch_1', 'continuous', 'CA 1', 30, 24, 10,
   'ca_2', userId, 'c1', 'sch_1', 'continuous', 'CA 2', 20, 18, 10,
-  'ca_3', userId, 'c1', 'sch_1', 'continuous', 'CA 3', 10, 6, 5
+  'ca_3', userId, 'c1', 'sch_1', 'continuous', 'CA 3', 10, 6, 5,
+  'ett_1', userId, 'c1', 'sch_1', 'end', 'ETT Theory', 100, null, null
 );
 
-const retrievedScheme = db.prepare('SELECT ca_weight_mode, ca_weightage_total FROM course_assessment_schemes WHERE id = ?').get('sch_1');
-const retrievedCaWeights = db.prepare('SELECT weightage_percent FROM assessment_items WHERE scheme_id = ? ORDER BY custom_title ASC').all('sch_1');
+const retrievedScheme = db.prepare('SELECT ca_weight_mode, mtt_weight_mode, ett_weight_mode, ca_weightage_total FROM course_assessment_schemes WHERE id = ?').get('sch_1');
+const retrievedCaWeights = db.prepare("SELECT weightage_percent FROM assessment_items WHERE scheme_id = ? AND category = 'continuous' ORDER BY custom_title ASC").all('sch_1');
+const retrievedEttWeight = db.prepare("SELECT weightage_percent FROM assessment_items WHERE id = 'ett_1'").get();
 assert.strictEqual(retrievedScheme.ca_weight_mode, 'custom');
+assert.strictEqual(retrievedScheme.mtt_weight_mode, 'equal');
+assert.strictEqual(retrievedScheme.ett_weight_mode, 'custom');
 assert.strictEqual(retrievedScheme.ca_weightage_total, 25.0);
 assert.deepStrictEqual(retrievedCaWeights.map((r) => r.weightage_percent), [10, 10, 5]);
-console.log('  ✓ Custom per-CA weightage scheme (10 + 10 + 5 = 25) persistence verified\n');
+assert.strictEqual(retrievedEttWeight.weightage_percent, null);
+
+// Verify ON CONFLICT(id) updates course_id, scheme_id & category
+db.prepare(`
+  INSERT INTO assessment_items (id, user_id, course_id, scheme_id, category, custom_title, raw_max_marks, score, weightage_percent)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(id) DO UPDATE SET
+    course_id = excluded.course_id,
+    scheme_id = excluded.scheme_id,
+    category = excluded.category,
+    custom_title = excluded.custom_title
+`).run('ca_1', userId, 'c2', null, 'mid', 'Reclassified Exam', 50, 40, null);
+const movedItem = db.prepare("SELECT course_id, category FROM assessment_items WHERE id = 'ca_1'").get();
+assert.strictEqual(movedItem.course_id, 'c2');
+assert.strictEqual(movedItem.category, 'mid');
+
+console.log('  ✓ Custom per-CA & MTT/ETT weightage scheme (10 + 10 + 5 = 25 & NULL ETT default) and upsert course/category move verified\n');
 
 db.close();
 if (fs.existsSync(testDbPath)) fs.unlinkSync(testDbPath);
@@ -582,6 +604,193 @@ try {
   assert.strictEqual(fullData.exams.length, 1);
   assert.strictEqual(fullData.exams[0].allowedMaterials.length, 3);
   console.log('  ✓ Full student profile data fetch verified with all persistent schema extensions');
+
+  // 5h2. Profile Start/End Date Editing & WebCal classes_end_date Check
+  const profUpdRes = await fetch(`${API}/users/profile`, {
+    method: 'PUT',
+    headers: authHeaders,
+    body: JSON.stringify({
+      id: user.id,
+      semesterStartDate: '2026-08-01',
+      classesEndDate: '2026-11-30',
+      username: null,
+      pin: '123456',
+    }),
+  });
+  assert.strictEqual(profUpdRes.status, 200);
+  const profUpdUser = await profUpdRes.json();
+  assert.strictEqual(profUpdUser.semesterStartDate, '2026-08-01');
+  assert.strictEqual(profUpdUser.classesEndDate, '2026-11-30');
+  const feedAfterDates = await (await fetch(`${API}/calendar/feed/${feedToken}.ics`)).text();
+  assert.ok(feedAfterDates.includes('UNTIL=20261130T235959Z'), 'WebCal feed must honor classes_end_date');
+  console.log('  ✓ Profile start/end dates & WebCal classes_end_date end-to-end verified');
+
+  // 5h3. Baseline + OD Bonus Update & Mid-Sem Calibration Preservation
+  const courseUpdRes = await fetch(`${API}/courses/${courseId}`, {
+    method: 'PUT',
+    headers: authHeaders,
+    body: JSON.stringify({
+      ...courseData,
+      baselineClassesHeld: 78,
+      baselineAttendedClasses: 68,
+      bonusClasses: 2,
+      bonusPercentage: 0,
+      bonusReason: 'Hackathon OD',
+    }),
+  });
+  assert.strictEqual(courseUpdRes.status, 200);
+
+  const catchupRes = await fetch(`${API}/users/mid-sem-catchup`, {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({
+      attendancePct: 75,
+      applyToExistingCourses: true,
+      conductedExams: [
+        {
+          title: 'Prior CA Test',
+          courseId,
+          examCategory: 'ca',
+          examType: 'theory',
+          examDate: '2026-09-15',
+          maxMarks: 30,
+          marksObtained: 24,
+          isResultAwaiting: false,
+        },
+      ],
+    }),
+  });
+  assert.strictEqual(catchupRes.status, 200);
+  const afterCatchupData = (await catchupRes.json()).data;
+  const updatedCourse = afterCatchupData.courses.find((c) => c.id === courseId);
+  assert.strictEqual(updatedCourse.baselineClassesHeld, 78, 'Existing custom ERP baseline must be preserved');
+  assert.strictEqual(updatedCourse.baselineAttendedClasses, 68, 'Existing custom ERP attended must be preserved');
+  assert.strictEqual(updatedCourse.bonusClasses, 2);
+  assert.ok(afterCatchupData.assessments.some((a) => a.id.startsWith('exitem_') && a.score === 24), 'Conducted exam must mirror into assessment_items');
+  console.log('  ✓ Baseline+OD persistence & mid-semester calibration safety + sync verified');
+
+  // 5h4. Assessment Schemes, Custom CAs, Null-Weighted MTT/ETT & ON CONFLICT Move
+  const schemeRes = await fetch(`${API}/assessment-schemes`, {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({
+      courseId,
+      caEvaluationRule: 'all_mandatory',
+      caWeightMode: 'custom',
+      mttWeightMode: 'equal',
+      ettWeightMode: 'custom',
+      caWeightageTotal: 25,
+      mttWeightageTotal: 20,
+      ettWeightageTotal: 50,
+      attendanceWeightageTotal: 5,
+      hasSeparateTheoryPracticalEtt: true,
+    }),
+  });
+  assert.strictEqual(schemeRes.status, 200);
+  const savedScheme = await schemeRes.json();
+  assert.strictEqual(savedScheme.caWeightMode, 'custom');
+  assert.strictEqual(savedScheme.ettWeightMode, 'custom');
+  assert.strictEqual(savedScheme.hasSeparateTheoryPracticalEtt, true);
+
+  const taskId = fullData.tasks[0].id;
+  const examId = fullData.exams[0].id;
+  const itemsToSave = [
+    { id: `taskca_${taskId}`, courseId, schemeId: savedScheme.id, category: 'continuous', customTitle: 'CA-ASSIGN-1', rawMaxMarks: 25, score: 24.5, weightagePercent: 10 },
+    { id: 'as_ca2', courseId, schemeId: savedScheme.id, category: 'continuous', customTitle: 'CA 2', rawMaxMarks: 20, score: 18, weightagePercent: 10 },
+    { id: 'as_ca3', courseId, schemeId: savedScheme.id, category: 'continuous', customTitle: 'CA 3', rawMaxMarks: 10, score: 8, weightagePercent: 5 },
+    { id: `exitem_${examId}`, courseId, schemeId: savedScheme.id, category: 'continuous', customTitle: 'Temp Cat', componentTag: 'theory', rawMaxMarks: 50, score: 42 },
+    { id: 'as_ett_prac', courseId, schemeId: savedScheme.id, category: 'end', customTitle: 'ETT Practical', componentTag: 'practical', rawMaxMarks: 50, score: 45, weightagePercent: 20 },
+    { id: 'as_ett_theo', courseId, schemeId: savedScheme.id, category: 'end', customTitle: 'ETT Theory', componentTag: 'theory', rawMaxMarks: 100 },
+  ];
+  for (const item of itemsToSave) {
+    const r = await fetch(`${API}/assessments`, { method: 'POST', headers: authHeaders, body: JSON.stringify(item) });
+    assert.strictEqual(r.status, 200);
+  }
+  // Re-save exitem_<examId> reclassified as 'mid' with null weightagePercent to verify ON CONFLICT updates category and keeps weight null
+  const moveRes = await fetch(`${API}/assessments`, {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({
+      id: `exitem_${examId}`,
+      courseId,
+      schemeId: savedScheme.id,
+      category: 'mid',
+      customTitle: 'Midterm Examination 2026',
+      componentTag: 'theory',
+      rawMaxMarks: 50,
+      score: 42,
+    }),
+  });
+  assert.strictEqual(moveRes.status, 200);
+  const movedSaved = await moveRes.json();
+  assert.strictEqual(movedSaved.category, 'mid');
+  assert.strictEqual(movedSaved.weightagePercent, null);
+  assert.strictEqual(movedSaved.isCompulsory, false);
+  assert.strictEqual(movedSaved.isDropped, false);
+  console.log('  ✓ Custom CA/MTT/ETT schemes, null exam weightages, & upsert category sync verified');
+
+  // 5h5. Institutional Policy Save
+  const polRes = await fetch(`${API}/attendance-policy`, {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({
+      maxAttendanceMarks: 5,
+      fullMarksFloor: 90,
+      debarmentFloor: 75,
+      decrementStepPct: 5,
+      internalEligibilityThresholdPct: 40,
+      gradingScale: '10-point',
+      targetCgpa: 9.2,
+    }),
+  });
+  assert.strictEqual(polRes.status, 200);
+
+  // 5h6. Full Atomic Data Restore & Link Preservation Verification
+  const preRestoreData = await (await fetch(`${API}/data/${user.id}`, { headers: authHeaders })).json();
+  const restoreRes = await fetch(`${API}/data/restore`, {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({ userId: user.id, data: preRestoreData }),
+  });
+  assert.strictEqual(restoreRes.status, 200);
+  const restored = (await restoreRes.json()).data;
+  assert.strictEqual(restored.courses[0].bonusClasses, 2, 'Restore must preserve OD bonus_classes');
+  assert.strictEqual(restored.courses[0].bonusReason, 'Hackathon OD');
+  assert.strictEqual(restored.attendancePolicy?.targetCgpa, 9.2, 'Restore must preserve attendancePolicy');
+  assert.strictEqual(restored.tasks[0].caComponentId, 'CA-ASSIGN-1', 'Restore must preserve task CA linkage');
+  assert.strictEqual(restored.tasks[0].scoreObtained, 24.5);
+  assert.strictEqual(restored.assessmentSchemes[0].ettWeightMode, 'custom');
+  assert.strictEqual(restored.assessmentSchemes[0].hasSeparateTheoryPracticalEtt, true);
+  const restoredTaskId = restored.tasks[0].id;
+  const restoredExam = restored.exams.find((e) => e.title === 'Midterm Examination 2026');
+  assert.ok(restored.assessments.some((a) => a.id === `taskca_${restoredTaskId}`), 'Restore must preserve taskca_ sync link');
+  assert.ok(restored.assessments.some((a) => a.id === `exitem_${restoredExam.id}` && a.category === 'mid' && a.weightagePercent === null), 'Restore must preserve exitem_ sync link and NULL MTT weight');
+  console.log('  ✓ Full atomic backup restore (OD credits, policy, task CA, scheme modes & sync links) verified');
+
+  // 5h7. Semester Promotion with Start/End Dates
+  const promRes = await fetch(`${API}/semesters/promote`, {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({
+      userId: user.id,
+      nextSemesterNumber: 7,
+      currentSemSummary: {
+        finalAttendancePct: 89.7,
+        creditsEarned: 22,
+        sgpa: 8.95,
+      },
+      newSemesterStartDate: '2027-01-10',
+      newClassesEndDate: '2027-05-15',
+    }),
+  });
+  assert.strictEqual(promRes.status, 200);
+  const promData = await promRes.json();
+  assert.strictEqual(promData.user.activeSemesterNumber, 7);
+  assert.strictEqual(promData.user.semesterStartDate, '2027-01-10');
+  assert.strictEqual(promData.user.classesEndDate, '2027-05-15');
+  assert.ok(promData.data.semesters.some((s) => s.semesterNumber === 6 && s.status === 'archived' && s.sgpa === 8.95));
+  assert.ok(promData.data.semesters.some((s) => s.semesterNumber === 7 && s.status === 'active' && s.startDate === '2027-01-10'));
+  console.log('  ✓ Semester promotion with archival & custom start/end dates verified');
 
   // 5i. Verify Credential Verification & Authorized Account Deletion
   const badCredRes = await fetch(`${API}/auth/verify-credential`, {

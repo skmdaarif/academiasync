@@ -629,8 +629,15 @@ export async function apiDeleteCourse(courseId: string, userId: string = 'local_
   data.courses = data.courses.filter((c) => c.id !== courseId);
   data.timeSlots = data.timeSlots.filter((s) => s.courseId !== courseId);
   data.attendanceRecords = data.attendanceRecords.filter((a) => a.courseId !== courseId);
+  data.tasks = data.tasks.map((t) => (t.courseId === courseId ? { ...t, courseId: undefined } : t));
   if (!data.exams) data.exams = [];
   data.exams = data.exams.filter((e) => e.courseId !== courseId);
+  if (data.assessmentSchemes) {
+    data.assessmentSchemes = data.assessmentSchemes.filter((s) => s.courseId !== courseId);
+  }
+  if (data.assessments) {
+    data.assessments = data.assessments.filter((a) => a.courseId !== courseId);
+  }
   saveLocalStudentData(userId, data);
 }
 
@@ -1602,8 +1609,18 @@ export async function apiBackfillSemesters(
 export async function apiPromoteSemester(
   userId: string,
   nextSemesterNumber: number,
-  currentSemSummary: { finalAttendancePct?: number; creditsEarned: number; sgpa?: number; notes?: string }
+  currentSemSummary: {
+    finalAttendancePct?: number;
+    creditsEarned: number;
+    sgpa?: number;
+    notes?: string;
+    newSemesterStartDate?: string;
+    newClassesEndDate?: string;
+  }
 ): Promise<{ success: boolean; user?: UserAccount; data?: StudentData }> {
+  const nextStart = currentSemSummary.newSemesterStartDate || getLocalDateString();
+  const nextEnd = currentSemSummary.newClassesEndDate || undefined;
+
   if (isNativeApp()) {
     try {
       await nativePromoteSemester(userId, nextSemesterNumber, {
@@ -1611,6 +1628,8 @@ export async function apiPromoteSemester(
         finalAttendancePct: currentSemSummary.finalAttendancePct,
         creditsEarned: currentSemSummary.creditsEarned,
         sgpa: currentSemSummary.sgpa,
+        newSemesterStartDate: nextStart,
+        newClassesEndDate: nextEnd,
       });
       const data = await nativeFetchStudentData(userId);
       const users = await nativeGetUsers();
@@ -1624,7 +1643,13 @@ export async function apiPromoteSemester(
     const res = await fetch(`${API_BASE}/semesters/promote`, {
       method: 'POST',
       headers: getAuthHeaders(),
-      body: JSON.stringify({ userId, nextSemesterNumber, currentSemSummary }),
+      body: JSON.stringify({
+        userId,
+        nextSemesterNumber,
+        currentSemSummary,
+        newSemesterStartDate: nextStart,
+        newClassesEndDate: nextEnd,
+      }),
     });
     if (res.ok) {
       return await res.json();
@@ -1672,7 +1697,8 @@ export async function apiPromoteSemester(
   const nextIdx = semesters.findIndex((s) => s.semesterNumber === nextSemesterNumber);
   if (nextIdx !== -1) {
     semesters[nextIdx].status = 'active';
-    semesters[nextIdx].startDate = today;
+    semesters[nextIdx].startDate = nextStart;
+    semesters[nextIdx].endDate = nextEnd;
   } else {
     semesters.push({
       id: `sem_${Date.now()}_${nextSemesterNumber}`,
@@ -1680,7 +1706,8 @@ export async function apiPromoteSemester(
       semesterNumber: nextSemesterNumber,
       title: `Semester ${nextSemesterNumber}`,
       status: 'active',
-      startDate: today,
+      startDate: nextStart,
+      endDate: nextEnd,
       creditsEarned: 0,
     });
   }
@@ -1693,8 +1720,8 @@ export async function apiPromoteSemester(
   if (currUser) {
     currUser.activeSemesterNumber = nextSemesterNumber;
     currUser.semester = `Semester ${nextSemesterNumber}`;
-    currUser.semesterStartDate = today;
-    currUser.classesEndDate = undefined;
+    currUser.semesterStartDate = nextStart;
+    currUser.classesEndDate = nextEnd;
     saveLocalUser(currUser);
   }
   saveLocalStudentData(userId, localData);
@@ -1743,8 +1770,8 @@ export async function apiApplyMidSemCatchup(
     }
     if (applyToExistingCourses && data.courses.length > 0) {
       data.courses = data.courses.map((c) => {
-        if ((c.semesterNumber || 1) === activeSem) {
-          const held = Math.max(20, c.baselineClassesHeld || 30);
+        if ((c.semesterNumber || 1) === activeSem && (!c.baselineClassesHeld || c.baselineClassesHeld === 0)) {
+          const held = 30;
           const attended = Math.round(held * (catchup.attendancePct! / 100));
           return { ...c, baselineClassesHeld: held, baselineAttendedClasses: attended };
         }
@@ -1792,16 +1819,21 @@ export async function apiApplyMidSemCatchup(
 
   if (catchup.conductedExams?.length) {
     if (!data.exams) data.exams = [];
+    if (!data.assessments) data.assessments = [];
     for (const e of catchup.conductedExams) {
       const isAwaiting = Boolean(e.isResultAwaiting);
+      const examId = `ex_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+      const examDateVal = e.examDate || getLocalDateString();
+      const examCat = e.examCategory || 'mtt';
+      const examTyp = e.examType || 'theory';
       data.exams.push({
-        id: `ex_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        id: examId,
         userId,
         courseId: e.courseId || undefined,
         title: e.title.trim(),
-        examCategory: e.examCategory || 'mtt',
-        examType: e.examType || 'theory',
-        examDate: e.examDate || getLocalDateString(),
+        examCategory: examCat,
+        examType: examTyp,
+        examDate: examDateVal,
         maxMarks: e.maxMarks,
         marksObtained: !isAwaiting ? e.marksObtained : undefined,
         isResultAwaiting: isAwaiting,
@@ -1809,6 +1841,29 @@ export async function apiApplyMidSemCatchup(
         notes: 'Conducted prior to onboarding',
         createdAt: new Date().toISOString(),
       });
+      if (e.courseId) {
+        const assessCat = examCat === 'ett' ? 'end' : examCat === 'mtt' ? 'mid' : 'continuous';
+        const compTag = examTyp === 'practical' || examCat === 'viva'
+          ? (examCat === 'viva' ? 'viva' : 'practical')
+          : examCat === 'project'
+          ? 'project'
+          : 'theory';
+        data.assessments.push({
+          id: `exitem_${examId}`,
+          userId,
+          courseId: e.courseId,
+          category: assessCat,
+          customTitle: e.title.trim(),
+          componentTag: compTag,
+          rawMaxMarks: e.maxMarks ?? 30,
+          score: !isAwaiting ? e.marksObtained : undefined,
+          weightagePercent: assessCat === 'continuous' ? 12.5 : undefined,
+          examDate: examDateVal,
+          status: !isAwaiting && e.marksObtained !== undefined ? 'declared' : 'completed',
+          semesterNumber: activeSem,
+          createdAt: new Date().toISOString(),
+        });
+      }
     }
   }
 

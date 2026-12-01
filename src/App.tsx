@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, lazy, Suspense } from 'react';
 import { 
   StudentData, 
   Course, 
@@ -55,25 +55,26 @@ import { AuthScreen } from './components/AuthScreen';
 import { Header } from './components/Header';
 import { LiveHero } from './components/LiveHero';
 import { TimetableGrid } from './components/TimetableGrid';
-import { TaskManager } from './components/TaskManager';
-import { AttendanceCalculator } from './components/AttendanceCalculator';
-import { AttendanceHistoryModal } from './components/AttendanceHistoryModal';
-import { ExamCountdownHub } from './components/ExamCountdownHub';
-import { AcademicPerformanceHub } from './components/AcademicPerformanceHub';
-import { HolidayManagerModal } from './components/HolidayManagerModal';
-import { AddModal } from './components/AddModal';
-import { ExportModal } from './components/ExportModal';
-import { CalendarSyncModal } from './components/CalendarSyncModal';
-import { SettingsModal } from './components/SettingsModal';
-import { PdfImportModal } from './components/PdfImportModal';
-import { PromoteSemesterModal } from './components/PromoteSemesterModal';
-import { AcademicVaultModal } from './components/AcademicVaultModal';
-import { ProfileSwitcherModal } from './components/ProfileSwitcherModal';
 import { EmptyState } from './components/EmptyState';
-import { getTodayDayName } from './utils/timeUtils';
+import { getTodayDayName, getLocalDateString } from './utils/timeUtils';
 import { AcademicSemester } from './types';
 import { History, TrendingUp } from 'lucide-react';
 import { isNativeApp } from './services/platform';
+
+const TaskManager = lazy(() => import('./components/TaskManager').then((m) => ({ default: m.TaskManager })));
+const AttendanceCalculator = lazy(() => import('./components/AttendanceCalculator').then((m) => ({ default: m.AttendanceCalculator })));
+const AttendanceHistoryModal = lazy(() => import('./components/AttendanceHistoryModal').then((m) => ({ default: m.AttendanceHistoryModal })));
+const ExamCountdownHub = lazy(() => import('./components/ExamCountdownHub').then((m) => ({ default: m.ExamCountdownHub })));
+const AcademicPerformanceHub = lazy(() => import('./components/AcademicPerformanceHub').then((m) => ({ default: m.AcademicPerformanceHub })));
+const HolidayManagerModal = lazy(() => import('./components/HolidayManagerModal').then((m) => ({ default: m.HolidayManagerModal })));
+const AddModal = lazy(() => import('./components/AddModal').then((m) => ({ default: m.AddModal })));
+const ExportModal = lazy(() => import('./components/ExportModal').then((m) => ({ default: m.ExportModal })));
+const CalendarSyncModal = lazy(() => import('./components/CalendarSyncModal').then((m) => ({ default: m.CalendarSyncModal })));
+const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
+const PdfImportModal = lazy(() => import('./components/PdfImportModal').then((m) => ({ default: m.PdfImportModal })));
+const PromoteSemesterModal = lazy(() => import('./components/PromoteSemesterModal').then((m) => ({ default: m.PromoteSemesterModal })));
+const AcademicVaultModal = lazy(() => import('./components/AcademicVaultModal').then((m) => ({ default: m.AcademicVaultModal })));
+const ProfileSwitcherModal = lazy(() => import('./components/ProfileSwitcherModal').then((m) => ({ default: m.ProfileSwitcherModal })));
 
 const SESSION_KEY = 'academiasync_active_user_v3';
 const INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
@@ -113,6 +114,7 @@ export function App() {
   const [showProfileSwitcher, setShowProfileSwitcher] = useState(false);
   const [savedProfiles, setSavedProfiles] = useState<UserAccount[]>([]);
   const [selectedSemesterNumber, setSelectedSemesterNumber] = useState<number | null>(null);
+  const [focusedGradeCourseId, setFocusedGradeCourseId] = useState<string | undefined>(undefined);
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' | 'warning' } | null>(null);
 
   const showToast = (text: string, type: 'success' | 'error' | 'info' | 'warning' = 'info') => {
@@ -182,7 +184,7 @@ export function App() {
   // Automated daily rolling snapshot capture
   useEffect(() => {
     if (!currentUser?.id || state.courses.length === 0) return;
-    const todayDate = new Date().toISOString().split('T')[0];
+    const todayDate = getLocalDateString();
     const lastAutoSnapKey = `as_autosnap_${currentUser.id}_${todayDate}`;
     if (!localStorage.getItem(lastAutoSnapKey)) {
       apiCreateSnapshot(currentUser.id, `Daily Auto-Snapshot (${todayDate})`, state)
@@ -459,7 +461,7 @@ export function App() {
 
   const handleDeleteSlot = async (slotId: string) => {
     try {
-      await apiDeleteSlot(slotId);
+      await apiDeleteSlot(slotId, currentUser?.id);
       setState((prev) => ({
         ...prev,
         timeSlots: prev.timeSlots.filter((s) => s.id !== slotId),
@@ -471,6 +473,96 @@ export function App() {
     }
   };
 
+  // Helper: mirror course-linked Task CA scores into AcademicPerformanceHub assessment_items
+  const syncTaskCaToAssessment = async (task: Task, existingAssessments: AssessmentItem[]) => {
+    if (!currentUser || !task.courseId || !task.caComponentId?.trim() || !task.maxScore) return;
+    const linkedId = `taskca_${task.id}`;
+    const existing = existingAssessments.find((a) => a.id === linkedId);
+    const savedItem = await apiSaveAssessmentItem({
+      id: linkedId,
+      userId: currentUser.id,
+      courseId: task.courseId,
+      schemeId: existing?.schemeId,
+      category: 'continuous',
+      customTitle: task.caComponentId.trim(),
+      componentTag: 'general',
+      rawMaxMarks: Number(task.maxScore),
+      score: task.scoreObtained !== undefined && task.scoreObtained !== null ? Number(task.scoreObtained) : undefined,
+      weightagePercent: existing?.weightagePercent,
+      examDate: task.dueDate || undefined,
+      status: task.scoreObtained !== undefined && task.scoreObtained !== null ? 'declared' : task.status === 'completed' ? 'completed' : 'upcoming',
+      semesterNumber: task.semesterNumber || 1,
+    });
+    setState((prev) => {
+      const list = prev.assessments || [];
+      const idx = list.findIndex((a) => a.id === savedItem.id);
+      return {
+        ...prev,
+        assessments: idx >= 0 ? list.map((a, i) => (i === idx ? savedItem : a)) : [...list, savedItem],
+      };
+    });
+  };
+
+  // Helper: mirror course-linked Exam records into AcademicPerformanceHub assessment_items
+  const syncExamToAssessment = async (exam: Exam, existingAssessments: AssessmentItem[]) => {
+    if (!currentUser || !exam.courseId) return;
+    const linkedId = `exitem_${exam.id}`;
+    const existing = existingAssessments.find((a) => a.id === linkedId);
+    const assessCat = exam.examCategory === 'ett' ? 'end' : exam.examCategory === 'mtt' ? 'mid' : 'continuous';
+    const compTag =
+      exam.examType === 'practical' || exam.examCategory === 'viva'
+        ? exam.examCategory === 'viva'
+          ? 'viva'
+          : 'practical'
+        : exam.examCategory === 'project'
+        ? 'project'
+        : 'theory';
+
+    const savedItem = await apiSaveAssessmentItem({
+      id: linkedId,
+      userId: currentUser.id,
+      courseId: exam.courseId,
+      schemeId: existing?.schemeId,
+      category: assessCat,
+      customTitle: exam.title.trim(),
+      componentTag: compTag,
+      rawMaxMarks: Number(exam.maxMarks) || (assessCat === 'end' ? 100 : assessCat === 'mid' ? 50 : 30),
+      score:
+        !exam.isResultAwaiting && exam.marksObtained !== undefined && exam.marksObtained !== null
+          ? Number(exam.marksObtained)
+          : undefined,
+      weightagePercent: existing?.weightagePercent,
+      examDate: exam.examDate || undefined,
+      startTime: exam.startTime || undefined,
+      endTime: exam.endTime || undefined,
+      roomOrLab: exam.roomOrLab || undefined,
+      seatNumber: exam.seatNumber || undefined,
+      status:
+        !exam.isResultAwaiting && exam.marksObtained !== undefined && exam.marksObtained !== null
+          ? 'declared'
+          : 'upcoming',
+      semesterNumber: exam.semesterNumber || 1,
+    });
+    setState((prev) => {
+      const list = prev.assessments || [];
+      const idx = list.findIndex((a) => a.id === savedItem.id);
+      return {
+        ...prev,
+        assessments: idx >= 0 ? list.map((a, i) => (i === idx ? savedItem : a)) : [...list, savedItem],
+      };
+    });
+  };
+
+  const removeLinkedAssessment = async (linkedId: string) => {
+    const hasLinked = (state.assessments || []).some((a) => a.id === linkedId);
+    if (!hasLinked) return;
+    await apiDeleteAssessmentItem(linkedId, currentUser?.id);
+    setState((prev) => ({
+      ...prev,
+      assessments: (prev.assessments || []).filter((a) => a.id !== linkedId),
+    }));
+  };
+
   // Task Handlers
   const handleAddTask = async (newTask: Omit<Task, 'id' | 'createdAt' | 'userId'>) => {
     try {
@@ -480,6 +572,7 @@ export function App() {
         ...prev,
         tasks: [created, ...prev.tasks],
       }));
+      await syncTaskCaToAssessment(created, state.assessments || []);
     } catch (err) {
       console.error('Error creating task in database:', err);
     }
@@ -492,6 +585,11 @@ export function App() {
         ...prev,
         tasks: prev.tasks.map((t) => (t.id === res.id ? res : t)),
       }));
+      if (res.courseId && res.caComponentId?.trim() && res.maxScore) {
+        await syncTaskCaToAssessment(res, state.assessments || []);
+      } else {
+        await removeLinkedAssessment(`taskca_${res.id}`);
+      }
     } catch (err) {
       console.error('Error updating task in database:', err);
     }
@@ -499,7 +597,8 @@ export function App() {
 
   const handleDeleteTask = async (taskId: string) => {
     try {
-      await apiDeleteTask(taskId);
+      await apiDeleteTask(taskId, currentUser?.id);
+      await removeLinkedAssessment(`taskca_${taskId}`);
       setState((prev) => ({
         ...prev,
         tasks: prev.tasks.filter((t) => t.id !== taskId),
@@ -519,6 +618,7 @@ export function App() {
         ...prev,
         exams: [...(prev.exams || []), created],
       }));
+      await syncExamToAssessment(created, state.assessments || []);
       showToast('Assessment scheduled successfully!', 'success');
     } catch (err: any) {
       console.error('Error adding exam:', err);
@@ -534,6 +634,11 @@ export function App() {
         ...prev,
         exams: (prev.exams || []).map((e) => (e.id === updated.id ? updated : e)),
       }));
+      if (updated.courseId) {
+        await syncExamToAssessment(updated, state.assessments || []);
+      } else {
+        await removeLinkedAssessment(`exitem_${updated.id}`);
+      }
       showToast('Exam updated!', 'info');
     } catch (err: any) {
       console.error('Error updating exam:', err);
@@ -545,6 +650,7 @@ export function App() {
     if (!currentUser) return;
     try {
       await apiDeleteExam(examId, currentUser.id);
+      await removeLinkedAssessment(`exitem_${examId}`);
       setState((prev) => ({
         ...prev,
         exams: (prev.exams || []).filter((e) => e.id !== examId),
@@ -584,7 +690,7 @@ export function App() {
 
   const handleDeleteCourse = async (courseId: string) => {
     try {
-      await apiDeleteCourse(courseId);
+      await apiDeleteCourse(courseId, currentUser?.id);
       setState((prev) => ({
         ...prev,
         courses: prev.courses.filter((c) => c.id !== courseId),
@@ -592,6 +698,8 @@ export function App() {
         tasks: prev.tasks.map((t) => (t.courseId === courseId ? { ...t, courseId: undefined } : t)),
         exams: (prev.exams || []).filter((e) => e.courseId !== courseId),
         attendanceRecords: (prev.attendanceRecords || []).filter((a) => a.courseId !== courseId),
+        assessmentSchemes: (prev.assessmentSchemes || []).filter((s) => s.courseId !== courseId),
+        assessments: (prev.assessments || []).filter((a) => a.courseId !== courseId),
       }));
     } catch (err) {
       console.error('Error deleting course in database:', err);
@@ -617,7 +725,15 @@ export function App() {
         targetAttendance: personalGoal,
       };
       await handleUpdateUser(updated);
-      // Synchronize any courses that held the uncustomized default target
+      // Synchronize and persist any courses that held the uncustomized default target
+      const coursesToUpdate = state.courses.filter(
+        (c) => !c.attendanceGoal || c.attendanceGoal <= collegeMin
+      );
+      if (coursesToUpdate.length > 0) {
+        await Promise.all(
+          coursesToUpdate.map((c) => apiUpdateCourse({ ...c, attendanceGoal: personalGoal }))
+        );
+      }
       setState((prev) => ({
         ...prev,
         courses: prev.courses.map((c) =>
@@ -713,7 +829,14 @@ export function App() {
   // Multi-Semester Advancement & Performance Vault Handlers
   const handlePromoteSemester = async (
     nextSemesterNumber: number,
-    summary: { finalAttendancePct?: number; creditsEarned: number; sgpa?: number; notes?: string }
+    summary: {
+      finalAttendancePct?: number;
+      creditsEarned: number;
+      sgpa?: number;
+      notes?: string;
+      newSemesterStartDate?: string;
+      newClassesEndDate?: string;
+    }
   ) => {
     if (!currentUser) return;
     try {
@@ -748,11 +871,12 @@ export function App() {
     }
   };
 
-  // Clear all data
+  // Clear all data (preserves historical semester vault & attendance policy)
   const handleClearAllData = async () => {
     try {
       await apiWipeData(currentUser.id);
-      setState({
+      setState((prev) => ({
+        ...prev,
         courses: [],
         timeSlots: [],
         tasks: [],
@@ -762,11 +886,10 @@ export function App() {
         scheduleOverrides: [],
         assessmentSchemes: [],
         assessments: [],
-        theme: state.theme,
         activeView: 'dashboard',
-      });
+      }));
     } catch (err) {
-      console.error('Error wiping student data in Postgres:', err);
+      console.error('Error wiping student data:', err);
     }
   };
 
@@ -1230,207 +1353,237 @@ export function App() {
 
         {/* VIEW 3: TASKS & KANBAN */}
         {state.activeView === 'tasks' && (
-          <div>
-            <div className="mb-6">
-              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight" style={{ color: currentTheme.textPrimary }}>
-                Assignment & Task Kanban
-              </h1>
-              <p className="text-xs sm:text-sm mt-1" style={{ color: currentTheme.textSecondary }}>
-                Keep track of homework deliverables, checklists, and project deadlines for Semester {currentViewSemesterNumber}.
-              </p>
+          <Suspense fallback={<div className="py-12 text-center text-xs text-slate-400">Loading tasks...</div>}>
+            <div>
+              <div className="mb-6">
+                <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight" style={{ color: currentTheme.textPrimary }}>
+                  Assignment & Task Kanban
+                </h1>
+                <p className="text-xs sm:text-sm mt-1" style={{ color: currentTheme.textSecondary }}>
+                  Keep track of homework deliverables, checklists, and project deadlines for Semester {currentViewSemesterNumber}.
+                </p>
+              </div>
+              <TaskManager
+                state={viewState}
+                onAddTask={handleAddTask}
+                onUpdateTask={handleUpdateTask}
+                onDeleteTask={handleDeleteTask}
+                onOpenAddModal={() => setAddModalType('task')}
+              />
             </div>
-            <TaskManager
-              state={viewState}
-              onAddTask={handleAddTask}
-              onUpdateTask={handleUpdateTask}
-              onDeleteTask={handleDeleteTask}
-              onOpenAddModal={() => setAddModalType('task')}
-            />
-          </div>
+          </Suspense>
         )}
 
         {/* VIEW 4: ATTENDANCE CALCULATOR */}
         {state.activeView === 'attendance' && (
-          <div>
-            <div className="mb-6">
-              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight" style={{ color: currentTheme.textPrimary }}>
-                Attendance & Safe Bunk Engine
-              </h1>
-              <p className="text-xs sm:text-sm mt-1" style={{ color: currentTheme.textSecondary }}>
-                Real-time percentage calculations and safe bunk margin predictions for Semester {currentViewSemesterNumber}.
-              </p>
+          <Suspense fallback={<div className="py-12 text-center text-xs text-slate-400">Loading attendance engine...</div>}>
+            <div>
+              <div className="mb-6">
+                <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight" style={{ color: currentTheme.textPrimary }}>
+                  Attendance & Safe Bunk Engine
+                </h1>
+                <p className="text-xs sm:text-sm mt-1" style={{ color: currentTheme.textSecondary }}>
+                  Real-time percentage calculations and safe bunk margin predictions for Semester {currentViewSemesterNumber}.
+                </p>
+              </div>
+              <AttendanceCalculator
+                user={currentUser}
+                state={viewState}
+                onUpdateUser={handleUpdateUser}
+                onUpdateCourse={handleUpdateCourse}
+                onDeleteCourse={handleDeleteCourse}
+                onUpdateGoals={handleUpdateGoals}
+                onMarkAttendance={handleMarkAttendance}
+                onUndoAttendance={handleUndoAttendance}
+                onOpenAddCourse={() => setAddModalType('course')}
+                onOpenHistory={() => setShowAttendanceHistory(true)}
+              />
             </div>
-            <AttendanceCalculator
-              user={currentUser}
-              state={viewState}
-              onUpdateUser={handleUpdateUser}
-              onUpdateCourse={handleUpdateCourse}
-              onDeleteCourse={handleDeleteCourse}
-              onUpdateGoals={handleUpdateGoals}
-              onMarkAttendance={handleMarkAttendance}
-              onUndoAttendance={handleUndoAttendance}
-              onOpenAddCourse={() => setAddModalType('course')}
-              onOpenHistory={() => setShowAttendanceHistory(true)}
-            />
-          </div>
+          </Suspense>
         )}
 
         {/* VIEW 5: EXAM COUNTDOWN HUB */}
         {state.activeView === 'exams' && (
-          <div>
-            <div className="mb-6">
-              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight" style={{ color: currentTheme.textPrimary }}>
-                Exam & Viva Countdown Hub
-              </h1>
-              <p className="text-xs sm:text-sm mt-1" style={{ color: currentTheme.textSecondary }}>
-                Live countdown timers and syllabus topic checklists for upcoming college examinations.
-              </p>
+          <Suspense fallback={<div className="py-12 text-center text-xs text-slate-400">Loading exam hub...</div>}>
+            <div>
+              <div className="mb-6">
+                <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight" style={{ color: currentTheme.textPrimary }}>
+                  Exam & Viva Countdown Hub
+                </h1>
+                <p className="text-xs sm:text-sm mt-1" style={{ color: currentTheme.textSecondary }}>
+                  Live countdown timers and syllabus topic checklists for upcoming college examinations.
+                </p>
+              </div>
+              <ExamCountdownHub
+                user={currentUser}
+                state={viewState}
+                onOpenAddModal={() => setAddModalType('task')}
+                onUpdateTask={handleUpdateTask}
+                onAddExam={handleAddExam}
+                onUpdateExam={handleUpdateExam}
+                onDeleteExam={handleDeleteExam}
+                onNavigateToGradeHub={(courseId) => {
+                  setFocusedGradeCourseId(courseId);
+                  handleViewChange('performance');
+                }}
+              />
             </div>
-            <ExamCountdownHub
-              user={currentUser}
-              state={viewState}
-              onOpenAddModal={() => setAddModalType('task')}
-              onUpdateTask={handleUpdateTask}
-              onAddExam={handleAddExam}
-              onUpdateExam={handleUpdateExam}
-              onDeleteExam={handleDeleteExam}
-              onNavigateToGradeHub={(courseId) => handleViewChange('performance')}
-            />
-          </div>
+          </Suspense>
         )}
 
         {/* VIEW 6: ACADEMIC PERFORMANCE & CGPA OPTIMIZATION HUB */}
         {state.activeView === 'performance' && currentUser && (
-          <div>
-            <AcademicPerformanceHub
-              user={currentUser}
-              state={viewState}
-              onSaveAssessmentScheme={handleSaveAssessmentScheme}
-              onSaveAssessmentItem={handleSaveAssessmentItem}
-              onDeleteAssessmentItem={handleDeleteAssessmentItem}
-              onOpenSettings={() => setShowSettingsModal(true)}
-              onOpenVault={() => setShowVaultModal(true)}
-            />
-          </div>
+          <Suspense fallback={<div className="py-12 text-center text-xs text-slate-400">Loading academic performance hub...</div>}>
+            <div>
+              <AcademicPerformanceHub
+                key={focusedGradeCourseId || 'default'}
+                user={currentUser}
+                state={viewState}
+                initialCourseId={focusedGradeCourseId}
+                onSaveAssessmentScheme={handleSaveAssessmentScheme}
+                onSaveAssessmentItem={handleSaveAssessmentItem}
+                onDeleteAssessmentItem={handleDeleteAssessmentItem}
+                onOpenSettings={() => setShowSettingsModal(true)}
+                onOpenVault={() => setShowVaultModal(true)}
+              />
+            </div>
+          </Suspense>
         )}
 
       </main>
 
       {/* MODALS */}
-      {(addModalType || editingSlot) && (
-        <AddModal
-          type={addModalType || 'slot'}
-          user={currentUser}
-          initialSlot={editingSlot}
-          state={viewState}
-          defaultTargetAttendance={currentUser.personalGoalAttendance || currentUser.collegeMinAttendance || 75}
-          onClose={() => {
-            setAddModalType(null);
-            setEditingSlot(null);
-          }}
-          onAddSlot={handleAddSlot}
-          onUpdateSlot={handleUpdateSlot}
-          onAddTask={handleAddTask}
-          onAddCourse={handleAddCourse}
-          onAddExam={handleAddExam}
-        />
-      )}
+      <Suspense fallback={null}>
+        {(addModalType || editingSlot) && (
+          <AddModal
+            type={addModalType || 'slot'}
+            user={currentUser}
+            initialSlot={editingSlot}
+            state={viewState}
+            defaultTargetAttendance={currentUser.personalGoalAttendance || currentUser.collegeMinAttendance || 75}
+            onClose={() => {
+              setAddModalType(null);
+              setEditingSlot(null);
+            }}
+            onAddSlot={handleAddSlot}
+            onUpdateSlot={handleUpdateSlot}
+            onAddTask={handleAddTask}
+            onAddCourse={handleAddCourse}
+            onAddExam={handleAddExam}
+          />
+        )}
 
-      {showExportModal && (
-        <ExportModal
-          user={currentUser}
-          state={state}
-          onClose={() => setShowExportModal(false)}
-          onRestoreState={(restored) => setState(restored)}
-          onOpenPdfImport={() => setShowPdfImportModal(true)}
-          onOpenCalendarSync={() => setShowCalendarSyncModal(true)}
-        />
-      )}
+        {showExportModal && (
+          <ExportModal
+            user={currentUser}
+            state={state}
+            onClose={() => setShowExportModal(false)}
+            onRestoreState={(restored) => {
+              setState(restored);
+              setSelectedSemesterNumber(null);
+              if (currentUser) {
+                const updatedUser: UserAccount = {
+                  ...currentUser,
+                  activeSemesterNumber: restored.activeSemesterNumber || currentUser.activeSemesterNumber,
+                  semester: restored.activeSemesterNumber
+                    ? `Semester ${restored.activeSemesterNumber}`
+                    : currentUser.semester,
+                  theme: restored.theme || currentUser.theme,
+                };
+                setCurrentUser(updatedUser);
+                localStorage.setItem(SESSION_KEY, JSON.stringify(updatedUser));
+              }
+            }}
+            onOpenPdfImport={() => setShowPdfImportModal(true)}
+            onOpenCalendarSync={() => setShowCalendarSyncModal(true)}
+          />
+        )}
 
-      {showCalendarSyncModal && currentUser && (
-        <CalendarSyncModal
-          user={currentUser}
-          state={state}
-          onClose={() => setShowCalendarSyncModal(false)}
-        />
-      )}
+        {showCalendarSyncModal && currentUser && (
+          <CalendarSyncModal
+            user={currentUser}
+            state={state}
+            onClose={() => setShowCalendarSyncModal(false)}
+          />
+        )}
 
-      {showPdfImportModal && (
-        <PdfImportModal
-          user={currentUser}
-          state={state}
-          onClose={() => setShowPdfImportModal(false)}
-          onApplyImport={handleApplyPdfImport}
-        />
-      )}
+        {showPdfImportModal && (
+          <PdfImportModal
+            user={currentUser}
+            state={state}
+            onClose={() => setShowPdfImportModal(false)}
+            onApplyImport={handleApplyPdfImport}
+          />
+        )}
 
-      {showPromoteModal && (
-        <PromoteSemesterModal
-          user={currentUser}
-          state={state}
-          onClose={() => setShowPromoteModal(false)}
-          onPromote={handlePromoteSemester}
-          onOpenPdfScanner={() => setShowPdfImportModal(true)}
-        />
-      )}
+        {showPromoteModal && (
+          <PromoteSemesterModal
+            user={currentUser}
+            state={state}
+            onClose={() => setShowPromoteModal(false)}
+            onPromote={handlePromoteSemester}
+            onOpenPdfScanner={() => setShowPdfImportModal(true)}
+          />
+        )}
 
-      {showHolidayModal && (
-        <HolidayManagerModal
-          state={state}
-          onClose={() => setShowHolidayModal(false)}
-          onAddHoliday={handleAddHoliday}
-          onDeleteHoliday={handleDeleteHoliday}
-        />
-      )}
+        {showHolidayModal && (
+          <HolidayManagerModal
+            state={state}
+            onClose={() => setShowHolidayModal(false)}
+            onAddHoliday={handleAddHoliday}
+            onDeleteHoliday={handleDeleteHoliday}
+          />
+        )}
 
-      {showVaultModal && (
-        <AcademicVaultModal
-          user={currentUser}
-          state={state}
-          onClose={() => setShowVaultModal(false)}
-          onSelectSemesterForViewing={(semNum) => setSelectedSemesterNumber(semNum === activeSemesterNumber ? null : semNum)}
-          onUpdateSemesters={handleUpdateSemesters}
-          onOpenPromoteModal={() => setShowPromoteModal(true)}
-        />
-      )}
+        {showVaultModal && (
+          <AcademicVaultModal
+            user={currentUser}
+            state={state}
+            onClose={() => setShowVaultModal(false)}
+            onSelectSemesterForViewing={(semNum) => setSelectedSemesterNumber(semNum === activeSemesterNumber ? null : semNum)}
+            onUpdateSemesters={handleUpdateSemesters}
+            onOpenPromoteModal={() => setShowPromoteModal(true)}
+          />
+        )}
 
-      {showSettingsModal && (
-        <SettingsModal
-          user={currentUser}
-          state={state}
-          onClose={() => setShowSettingsModal(false)}
-          onUpdateUser={handleUpdateUser}
-          onSaveAttendancePolicy={handleSaveAttendancePolicy}
-          onUpdateCourse={handleUpdateCourse}
-          onDeleteCourse={handleDeleteCourse}
-          onClearAllData={handleClearAllData}
-          onDeleteAccount={handleDeleteAccount}
-          onSyncToSQLite={handleSyncToSQLite}
-          onOpenVault={() => setShowVaultModal(true)}
-          onApplyMidSemCatchup={handleApplyMidSemCatchup}
-        />
-      )}
+        {showSettingsModal && (
+          <SettingsModal
+            user={currentUser}
+            state={state}
+            onClose={() => setShowSettingsModal(false)}
+            onUpdateUser={handleUpdateUser}
+            onSaveAttendancePolicy={handleSaveAttendancePolicy}
+            onUpdateCourse={handleUpdateCourse}
+            onDeleteCourse={handleDeleteCourse}
+            onClearAllData={handleClearAllData}
+            onDeleteAccount={handleDeleteAccount}
+            onSyncToSQLite={handleSyncToSQLite}
+            onOpenVault={() => setShowVaultModal(true)}
+            onApplyMidSemCatchup={handleApplyMidSemCatchup}
+          />
+        )}
 
-      {showAttendanceHistory && (
-        <AttendanceHistoryModal
-          state={viewState}
-          onClose={() => setShowAttendanceHistory(false)}
-          onLogAttendance={handleMarkAttendance}
-          onDeleteRecord={handleDeleteAttendanceRecord}
-        />
-      )}
+        {showAttendanceHistory && (
+          <AttendanceHistoryModal
+            state={viewState}
+            onClose={() => setShowAttendanceHistory(false)}
+            onLogAttendance={handleMarkAttendance}
+            onDeleteRecord={handleDeleteAttendanceRecord}
+          />
+        )}
 
-      {showProfileSwitcher && currentUser && (
-        <ProfileSwitcherModal
-          currentUser={currentUser}
-          allUsers={savedProfiles}
-          themeKey={state.theme}
-          onClose={() => setShowProfileSwitcher(false)}
-          onSwitchUser={handleSwitchUser}
-          onAddNewProfile={handleAddNewProfile}
-          onDeleteProfile={handleDeleteProfile}
-        />
-      )}
+        {showProfileSwitcher && currentUser && (
+          <ProfileSwitcherModal
+            currentUser={currentUser}
+            allUsers={savedProfiles}
+            themeKey={state.theme}
+            onClose={() => setShowProfileSwitcher(false)}
+            onSwitchUser={handleSwitchUser}
+            onAddNewProfile={handleAddNewProfile}
+            onDeleteProfile={handleDeleteProfile}
+          />
+        )}
+      </Suspense>
 
       {/* Toast Notification Banner */}
       {toastMessage && (

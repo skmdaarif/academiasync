@@ -204,6 +204,8 @@ db.exec(`
     course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
     ca_evaluation_rule TEXT DEFAULT 'all_mandatory',
     ca_weight_mode TEXT DEFAULT 'equal',
+    mtt_weight_mode TEXT DEFAULT 'equal',
+    ett_weight_mode TEXT DEFAULT 'equal',
     ca_best_count INTEGER DEFAULT 2,
     ca_weightage_total REAL DEFAULT 25.0,
     mtt_weightage_total REAL DEFAULT 20.0,
@@ -325,6 +327,8 @@ ensureColumn('users', 'require_pin_on_switch', 'INTEGER DEFAULT 0');
 ensureColumn('users', 'target_cgpa', 'REAL DEFAULT 8.5');
 ensureColumn('users', 'grading_scale', "TEXT DEFAULT '10-point'");
 ensureColumn('course_assessment_schemes', 'ca_weight_mode', "TEXT DEFAULT 'equal'");
+ensureColumn('course_assessment_schemes', 'mtt_weight_mode', "TEXT DEFAULT 'equal'");
+ensureColumn('course_assessment_schemes', 'ett_weight_mode', "TEXT DEFAULT 'equal'");
 
 console.log('✅ SQLite relational schema, multi-semester tables, exams, calendar tokens & migrations verified.');
 
@@ -361,7 +365,13 @@ function buildCalendarFeedICS(user, slots, courses, exams, tasks) {
     return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
   };
 
-  const untilDate = new Date(Date.now() + 16 * 7 * 24 * 60 * 60 * 1000);
+  let untilDate = new Date(Date.now() + 16 * 7 * 24 * 60 * 60 * 1000);
+  if (user.classes_end_date) {
+    const parsedEnd = new Date(user.classes_end_date + 'T23:59:59Z');
+    if (!isNaN(parsedEnd.getTime())) {
+      untilDate = parsedEnd;
+    }
+  }
   const untilStr = `${untilDate.getUTCFullYear()}${pad(untilDate.getUTCMonth() + 1)}${pad(untilDate.getUTCDate())}T235959Z`;
 
   const ics = [
@@ -682,6 +692,8 @@ function fetchFullStudentData(userId, defaultTheme = 'dark-slate') {
     SELECT id, user_id as userId, course_id as courseId,
            ca_evaluation_rule as caEvaluationRule,
            COALESCE(ca_weight_mode, 'equal') as caWeightMode,
+           COALESCE(mtt_weight_mode, 'equal') as mttWeightMode,
+           COALESCE(ett_weight_mode, 'equal') as ettWeightMode,
            ca_best_count as caBestCount,
            ca_weightage_total as caWeightageTotal,
            mtt_weightage_total as mttWeightageTotal,
@@ -1263,7 +1275,7 @@ app.post('/api/semesters/backfill', requireAuth, (req, res) => {
 // Promote Student to Next Semester
 app.post('/api/semesters/promote', requireAuth, (req, res) => {
   try {
-    const { userId, nextSemesterNumber, currentSemSummary } = req.body;
+    const { userId, nextSemesterNumber, currentSemSummary, newSemesterStartDate, newClassesEndDate } = req.body;
     const effectiveUserId = req.user.id || userId;
     if (req.user.id !== effectiveUserId) {
       return res.status(403).json({ error: 'Forbidden: Access denied.' });
@@ -1272,6 +1284,8 @@ app.post('/api/semesters/promote', requireAuth, (req, res) => {
     const userRow = db.prepare('SELECT active_semester_number FROM users WHERE id = ?').get(effectiveUserId);
     const currSemNumber = userRow?.active_semester_number || 1;
     const nextSem = nextSemesterNumber || (currSemNumber + 1);
+    const nextStart = newSemesterStartDate || currentSemSummary?.newSemesterStartDate || new Date().toISOString().split('T')[0];
+    const nextEnd = newClassesEndDate || currentSemSummary?.newClassesEndDate || null;
 
     const promoteTx = db.transaction(() => {
       // 1. Archive current active semester
@@ -1325,32 +1339,33 @@ app.post('/api/semesters/promote', requireAuth, (req, res) => {
       if (existingNext) {
         db.prepare(`
           UPDATE academic_semesters
-          SET status = 'active', start_date = ?
+          SET status = 'active', start_date = ?, end_date = ?
           WHERE id = ?
-        `).run(today, existingNext.id);
+        `).run(nextStart, nextEnd, existingNext.id);
       } else {
         db.prepare(`
           INSERT INTO academic_semesters (
-            id, user_id, semester_number, title, status, start_date, credits_earned
-          ) VALUES (?, ?, ?, ?, 'active', ?, 0)
+            id, user_id, semester_number, title, status, start_date, end_date, credits_earned
+          ) VALUES (?, ?, ?, ?, 'active', ?, ?, 0)
         `).run(
           crypto.randomUUID(),
           effectiveUserId,
           nextSem,
           `Semester ${nextSem}`,
-          today
+          nextStart,
+          nextEnd
         );
       }
 
-      // 3. Update user profile to new active semester and reset dates
+      // 3. Update user profile to new active semester and apply provided dates
       db.prepare(`
         UPDATE users
         SET active_semester_number = ?,
             semester = ?,
             semester_start_date = ?,
-            classes_end_date = NULL
+            classes_end_date = ?
         WHERE id = ?
-      `).run(nextSem, `Semester ${nextSem}`, today, effectiveUserId);
+      `).run(nextSem, `Semester ${nextSem}`, nextStart, nextEnd, effectiveUserId);
     });
 
     promoteTx();
@@ -1587,6 +1602,8 @@ app.post('/api/assessment-schemes', requireAuth, (req, res) => {
       courseId,
       caEvaluationRule,
       caWeightMode,
+      mttWeightMode,
+      ettWeightMode,
       caBestCount,
       caWeightageTotal,
       mttWeightageTotal,
@@ -1603,14 +1620,16 @@ app.post('/api/assessment-schemes', requireAuth, (req, res) => {
 
     db.prepare(`
       INSERT INTO course_assessment_schemes (
-        id, user_id, course_id, ca_evaluation_rule, ca_weight_mode, ca_best_count,
+        id, user_id, course_id, ca_evaluation_rule, ca_weight_mode, mtt_weight_mode, ett_weight_mode, ca_best_count,
         ca_weightage_total, mtt_weightage_total, ett_weightage_total,
         attendance_weightage_total, has_separate_theory_practical_mtt,
         has_separate_theory_practical_ett, notes, semester_number
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(user_id, course_id) DO UPDATE SET
         ca_evaluation_rule = excluded.ca_evaluation_rule,
         ca_weight_mode = excluded.ca_weight_mode,
+        mtt_weight_mode = excluded.mtt_weight_mode,
+        ett_weight_mode = excluded.ett_weight_mode,
         ca_best_count = excluded.ca_best_count,
         ca_weightage_total = excluded.ca_weightage_total,
         mtt_weightage_total = excluded.mtt_weightage_total,
@@ -1626,6 +1645,8 @@ app.post('/api/assessment-schemes', requireAuth, (req, res) => {
       courseId,
       caEvaluationRule || 'all_mandatory',
       caWeightMode || 'equal',
+      mttWeightMode || 'equal',
+      ettWeightMode || 'equal',
       caBestCount || 2,
       caWeightageTotal !== undefined ? Number(caWeightageTotal) : 25,
       mttWeightageTotal !== undefined ? Number(mttWeightageTotal) : 20,
@@ -1641,6 +1662,8 @@ app.post('/api/assessment-schemes', requireAuth, (req, res) => {
       SELECT id, user_id as userId, course_id as courseId,
              ca_evaluation_rule as caEvaluationRule,
              COALESCE(ca_weight_mode, 'equal') as caWeightMode,
+             COALESCE(mtt_weight_mode, 'equal') as mttWeightMode,
+             COALESCE(ett_weight_mode, 'equal') as ettWeightMode,
              ca_best_count as caBestCount,
              ca_weightage_total as caWeightageTotal,
              mtt_weightage_total as mttWeightageTotal,
@@ -1653,7 +1676,11 @@ app.post('/api/assessment-schemes', requireAuth, (req, res) => {
       WHERE user_id = ? AND course_id = ?
     `).get(userId, courseId);
 
-    res.json(saved);
+    res.json({
+      ...saved,
+      hasSeparateTheoryPracticalMtt: Boolean(saved.hasSeparateTheoryPracticalMtt),
+      hasSeparateTheoryPracticalEtt: Boolean(saved.hasSeparateTheoryPracticalEtt),
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1705,6 +1732,9 @@ app.post('/api/assessments', requireAuth, (req, res) => {
         exam_date, start_time, end_time, room_or_lab, seat_number, status, semester_number
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
+        course_id = excluded.course_id,
+        scheme_id = excluded.scheme_id,
+        category = excluded.category,
         custom_title = excluded.custom_title,
         component_tag = excluded.component_tag,
         raw_max_marks = excluded.raw_max_marks,
@@ -1728,7 +1758,9 @@ app.post('/api/assessments', requireAuth, (req, res) => {
       componentTag || 'general',
       rawMaxMarks !== undefined ? Number(rawMaxMarks) : 30,
       score !== undefined && score !== null && score !== '' ? Number(score) : null,
-      weightagePercent !== undefined ? Number(weightagePercent) : 12.5,
+      weightagePercent !== undefined && weightagePercent !== null
+        ? Number(weightagePercent)
+        : (category === 'continuous' || !category ? 12.5 : null),
       isCompulsory ? 1 : 0,
       examDate || null,
       startTime || null,
@@ -1751,7 +1783,11 @@ app.post('/api/assessments', requireAuth, (req, res) => {
       WHERE id = ? AND user_id = ?
     `).get(itemId, userId);
 
-    res.json(saved);
+    res.json({
+      ...saved,
+      isCompulsory: Boolean(saved.isCompulsory),
+      isDropped: Boolean(saved.isDropped),
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -2951,7 +2987,8 @@ app.post('/api/users/mid-sem-catchup', requireAuth, (req, res) => {
           const courses = db.prepare('SELECT id, baseline_classes_held, baseline_attended_classes FROM courses WHERE user_id = ? AND semester_number = ?').all(userId, activeSemNumber);
           const updateCourseBaseline = db.prepare('UPDATE courses SET baseline_classes_held = ?, baseline_attended_classes = ? WHERE id = ?');
           for (const c of courses) {
-            const assumedHeld = Math.max(20, c.baseline_classes_held || 30);
+            if (Number(c.baseline_classes_held) > 0) continue; // Preserve existing per-course ERP baselines
+            const assumedHeld = 30;
             const assumedAttended = Math.round(assumedHeld * (Number(attendancePct) / 100));
             updateCourseBaseline.run(assumedHeld, assumedAttended, c.id);
           }
@@ -3003,7 +3040,7 @@ app.post('/api/users/mid-sem-catchup', requireAuth, (req, res) => {
         }
       }
 
-      // 4. Insert conducted exams
+      // 4. Insert conducted exams (and link course-scoped ones to assessment_items)
       if (Array.isArray(conductedExams) && conductedExams.length > 0) {
         const insertExam = db.prepare(`
           INSERT INTO exams (
@@ -3011,22 +3048,66 @@ app.post('/api/users/mid-sem-catchup', requireAuth, (req, res) => {
             max_marks, marks_obtained, is_result_awaiting, semester_number, notes
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Conducted prior to onboarding')
         `);
+        const insertAssess = db.prepare(`
+          INSERT INTO assessment_items (
+            id, user_id, course_id, category, custom_title, component_tag,
+            raw_max_marks, score, weightage_percent, is_compulsory, is_dropped,
+            exam_date, status, semester_number
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            custom_title = excluded.custom_title,
+            component_tag = excluded.component_tag,
+            raw_max_marks = excluded.raw_max_marks,
+            score = excluded.score,
+            exam_date = excluded.exam_date,
+            status = excluded.status
+        `);
         for (const e of conductedExams) {
           if (!e || !e.title) continue;
           const isAwaiting = Boolean(e.isResultAwaiting);
+          const examId = crypto.randomUUID();
+          const examDateVal = e.examDate || new Date().toISOString().split('T')[0];
+          const examCat = e.examCategory || 'mtt';
+          const examTyp = e.examType || 'theory';
+          const maxM = e.maxMarks != null ? Number(e.maxMarks) : null;
+          const obtM = !isAwaiting && e.marksObtained != null ? Number(e.marksObtained) : null;
+
           insertExam.run(
-            crypto.randomUUID(),
+            examId,
             userId,
             e.courseId || null,
             e.title.trim(),
-            e.examCategory || 'mtt',
-            e.examType || 'theory',
-            e.examDate || new Date().toISOString().split('T')[0],
-            e.maxMarks != null ? Number(e.maxMarks) : null,
-            !isAwaiting && e.marksObtained != null ? Number(e.marksObtained) : null,
+            examCat,
+            examTyp,
+            examDateVal,
+            maxM,
+            obtM,
             isAwaiting ? 1 : 0,
             activeSemNumber
           );
+
+          if (e.courseId) {
+            const assessCat = examCat === 'ett' ? 'end' : examCat === 'mtt' ? 'mid' : 'continuous';
+            const compTag = examTyp === 'practical' || examCat === 'viva'
+              ? (examCat === 'viva' ? 'viva' : 'practical')
+              : examCat === 'project'
+              ? 'project'
+              : 'theory';
+            insertAssess.run(
+              `exitem_${examId}`,
+              userId,
+              e.courseId,
+              assessCat,
+              e.title.trim(),
+              compTag,
+              maxM ?? 30,
+              obtM,
+              assessCat === 'continuous' ? 12.5 : null,
+              examDateVal,
+              !isAwaiting && obtM != null ? 'declared' : 'completed',
+              activeSemNumber
+            );
+          }
         }
       }
     });
@@ -3139,8 +3220,8 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
             credits, attendance_goal, total_classes_held, attended_classes,
             baseline_classes_held, baseline_attended_classes,
             syllabus_url, drive_folder_link, professor_email, cabin_room,
-            semester_number
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            semester_number, bonus_classes, bonus_percentage, bonus_reason
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
 
         for (const c of data.courses) {
@@ -3155,7 +3236,7 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
             c.defaultRoom || null,
             c.color || '#3b82f6',
             c.credits || 3,
-            c.attendanceGoal || 75,
+            c.attendanceGoal != null ? c.attendanceGoal : 75,
             c.totalClasses || 0,
             c.attendedClasses || 0,
             c.baselineClassesHeld || 0,
@@ -3164,7 +3245,10 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
             c.driveFolderLink || null,
             c.professorEmail || null,
             c.cabinRoom || null,
-            c.semesterNumber || 1
+            c.semesterNumber || 1,
+            c.bonusClasses || 0,
+            c.bonusPercentage || 0,
+            c.bonusReason || null
           );
         }
       }
@@ -3203,12 +3287,13 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
       }
 
       // 4. Insert Tasks & Subtasks
+      const taskIdMap = new Map();
       if (Array.isArray(data.tasks)) {
         const insertTask = db.prepare(`
           INSERT INTO tasks (
             id, user_id, course_id, title, description, due_date, due_time, priority, status, category,
-            submission_url, semester_number
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            submission_url, ca_component_id, score_obtained, max_score, semester_number
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
 
         const insertSubtask = db.prepare(`
@@ -3219,6 +3304,7 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
         for (const t of data.tasks) {
           const targetCourseId = t.courseId ? courseIdMap.get(t.courseId) || null : null;
           const newTaskId = crypto.randomUUID();
+          if (t.id) taskIdMap.set(t.id, newTaskId);
           insertTask.run(
             newTaskId,
             userId,
@@ -3231,6 +3317,9 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
             t.status || 'todo',
             t.category || 'assignment',
             t.submissionUrl || null,
+            t.caComponentId || null,
+            t.scoreObtained !== undefined && t.scoreObtained !== null ? Number(t.scoreObtained) : null,
+            t.maxScore !== undefined && t.maxScore !== null ? Number(t.maxScore) : null,
             t.semesterNumber || 1
           );
 
@@ -3298,6 +3387,7 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
       }
 
       // 7. Insert Exams
+      const examIdMap = new Map();
       if (Array.isArray(data.exams) && data.exams.length > 0) {
         const insertEx = db.prepare(`
           INSERT INTO exams (
@@ -3310,6 +3400,7 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
         for (const ex of data.exams) {
           const targetCourseId = ex.courseId ? courseIdMap.get(ex.courseId) || null : null;
           const exId = crypto.randomUUID();
+          if (ex.id) examIdMap.set(ex.id, exId);
           insertEx.run(
             exId,
             userId,
@@ -3377,11 +3468,11 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
       if (Array.isArray(data.assessmentSchemes)) {
         const insertScheme = db.prepare(`
           INSERT INTO course_assessment_schemes (
-            id, user_id, course_id, ca_evaluation_rule, ca_weight_mode, ca_best_count,
+            id, user_id, course_id, ca_evaluation_rule, ca_weight_mode, mtt_weight_mode, ett_weight_mode, ca_best_count,
             ca_weightage_total, mtt_weightage_total, ett_weightage_total,
             attendance_weightage_total, has_separate_theory_practical_mtt,
             has_separate_theory_practical_ett, notes, semester_number
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
         for (const sch of data.assessmentSchemes) {
           const targetCourseId = courseIdMap.get(sch.courseId);
@@ -3394,6 +3485,8 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
             targetCourseId,
             sch.caEvaluationRule || 'all_mandatory',
             sch.caWeightMode || 'equal',
+            sch.mttWeightMode || 'equal',
+            sch.ettWeightMode || 'equal',
             sch.caBestCount || 2,
             sch.caWeightageTotal ?? 25,
             sch.mttWeightageTotal ?? 20,
@@ -3419,8 +3512,20 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
           const targetCourseId = courseIdMap.get(item.courseId);
           if (!targetCourseId) continue;
           const targetSchemeId = item.schemeId ? schemeIdMap.get(item.schemeId) || null : null;
+          const restoredWeight =
+            item.weightagePercent !== undefined && item.weightagePercent !== null
+              ? Number(item.weightagePercent)
+              : (item.category === 'continuous' || !item.category ? 12.5 : null);
+          let remappedId = crypto.randomUUID();
+          if (typeof item.id === 'string' && item.id.startsWith('exitem_')) {
+            const mappedExam = examIdMap.get(item.id.slice(7));
+            if (mappedExam) remappedId = `exitem_${mappedExam}`;
+          } else if (typeof item.id === 'string' && item.id.startsWith('taskca_')) {
+            const mappedTask = taskIdMap.get(item.id.slice(7));
+            if (mappedTask) remappedId = `taskca_${mappedTask}`;
+          }
           insertAssessment.run(
-            crypto.randomUUID(),
+            remappedId,
             userId,
             targetCourseId,
             targetSchemeId,
@@ -3429,7 +3534,7 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
             item.componentTag || 'general',
             item.rawMaxMarks ?? 30,
             item.score ?? null,
-            item.weightagePercent ?? 12.5,
+            restoredWeight,
             item.isCompulsory ? 1 : 0,
             item.examDate || null,
             item.startTime || null,
@@ -3438,6 +3543,65 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
             item.seatNumber || null,
             item.status || 'upcoming',
             item.semesterNumber || 1
+          );
+        }
+      }
+
+      // 9c. Restore User Attendance Policy & Grade Boundaries
+      if (data.attendancePolicy) {
+        const p = data.attendancePolicy;
+        db.prepare(`
+          INSERT INTO user_attendance_policies (
+            user_id, max_attendance_marks, full_marks_floor, debarment_floor,
+            decrement_step_pct, internal_eligibility_threshold_pct, grading_scale,
+            custom_grade_boundaries, target_cgpa, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+          ON CONFLICT(user_id) DO UPDATE SET
+            max_attendance_marks = excluded.max_attendance_marks,
+            full_marks_floor = excluded.full_marks_floor,
+            debarment_floor = excluded.debarment_floor,
+            decrement_step_pct = excluded.decrement_step_pct,
+            internal_eligibility_threshold_pct = excluded.internal_eligibility_threshold_pct,
+            grading_scale = excluded.grading_scale,
+            custom_grade_boundaries = excluded.custom_grade_boundaries,
+            target_cgpa = excluded.target_cgpa,
+            updated_at = datetime('now')
+        `).run(
+          userId,
+          p.maxAttendanceMarks ?? 5.0,
+          p.fullMarksFloor ?? 90.0,
+          p.debarmentFloor ?? 75.0,
+          p.decrementStepPct ?? 5.0,
+          p.internalEligibilityThresholdPct ?? 40.0,
+          p.gradingScale || '10-point',
+          p.customGradeBoundaries ? JSON.stringify(p.customGradeBoundaries) : null,
+          p.targetCgpa ?? 8.5
+        );
+      }
+
+      // 9d. Restore Academic Semesters Vault if present
+      if (Array.isArray(data.semesters) && data.semesters.length > 0) {
+        db.prepare('DELETE FROM academic_semesters WHERE user_id = ?').run(userId);
+        const insertSem = db.prepare(`
+          INSERT INTO academic_semesters (
+            id, user_id, semester_number, title, status, start_date, end_date,
+            final_attendance_pct, credits_earned, sgpa, notes, marksheet_ref
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const sem of data.semesters) {
+          insertSem.run(
+            crypto.randomUUID(),
+            userId,
+            sem.semesterNumber || 1,
+            sem.title || `Semester ${sem.semesterNumber || 1}`,
+            sem.status || 'archived',
+            sem.startDate || null,
+            sem.endDate || null,
+            sem.finalAttendancePct ?? null,
+            sem.creditsEarned ?? 0,
+            sem.sgpa ?? null,
+            sem.notes || null,
+            sem.marksheetRef || null
           );
         }
       }

@@ -252,6 +252,8 @@ export async function getNativeDb() {
           course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
           ca_evaluation_rule TEXT DEFAULT 'all_mandatory',
           ca_weight_mode TEXT DEFAULT 'equal',
+          mtt_weight_mode TEXT DEFAULT 'equal',
+          ett_weight_mode TEXT DEFAULT 'equal',
           ca_best_count INTEGER DEFAULT 2,
           ca_weightage_total REAL DEFAULT 25.0,
           mtt_weightage_total REAL DEFAULT 20.0,
@@ -392,6 +394,8 @@ export async function getNativeDb() {
       try { await db.execute('ALTER TABLE tasks ADD COLUMN score_obtained REAL;'); } catch {}
       try { await db.execute('ALTER TABLE tasks ADD COLUMN max_score REAL;'); } catch {}
       try { await db.execute("ALTER TABLE course_assessment_schemes ADD COLUMN ca_weight_mode TEXT DEFAULT 'equal';"); } catch {}
+      try { await db.execute("ALTER TABLE course_assessment_schemes ADD COLUMN mtt_weight_mode TEXT DEFAULT 'equal';"); } catch {}
+      try { await db.execute("ALTER TABLE course_assessment_schemes ADD COLUMN ett_weight_mode TEXT DEFAULT 'equal';"); } catch {}
 
       // 14. Local Snapshots Table
       await db.execute(`
@@ -724,6 +728,8 @@ export async function nativeFetchStudentData(userId: string): Promise<StudentDat
     SELECT id, user_id as userId, course_id as courseId,
            ca_evaluation_rule as caEvaluationRule,
            COALESCE(ca_weight_mode, 'equal') as caWeightMode,
+           COALESCE(mtt_weight_mode, 'equal') as mttWeightMode,
+           COALESCE(ett_weight_mode, 'equal') as ettWeightMode,
            ca_best_count as caBestCount,
            ca_weightage_total as caWeightageTotal,
            mtt_weightage_total as mttWeightageTotal,
@@ -787,7 +793,7 @@ export async function nativeFetchStudentData(userId: string): Promise<StudentDat
         customGradeBoundaries = undefined;
       }
     }
-    const { customGradeBoundariesRaw, ...restPolicy } = row;
+    const { customGradeBoundariesRaw: _customGradeBoundariesRaw, ...restPolicy } = row;
     attendancePolicy = { ...restPolicy, customGradeBoundaries };
   }
 
@@ -1473,9 +1479,9 @@ export async function nativeUpdateProfile(userId: string, updates: Partial<UserA
     fields.push(`pin = $${idx++}`);
     params.push(updates.pin ? updates.pin.trim() : null);
   }
-  if (updates.username !== undefined) {
+  if ('username' in updates) {
     fields.push(`username = $${idx++}`);
-    params.push(updates.username);
+    params.push(updates.username ? updates.username.trim() : null);
   }
   if (updates.avatarColor !== undefined) {
     fields.push(`avatar_color = $${idx++}`);
@@ -1649,7 +1655,8 @@ export async function nativeApplyMidSemCatchup(
         [userId, activeSem]
       );
       for (const c of existingCourses as any[]) {
-        const held = Math.max(20, Number(c.baseline_classes_held) || 30);
+        if (Number(c.baseline_classes_held) > 0) continue; // Preserve custom per-course ERP baselines
+        const held = 30;
         const attended = Math.round(held * (catchup.attendancePct / 100));
         await db.execute(
           'UPDATE courses SET baseline_classes_held = $1, baseline_attended_classes = $2 WHERE id = $3',
@@ -1691,20 +1698,45 @@ export async function nativeApplyMidSemCatchup(
   }
 
   if (catchup.conductedExams?.length) {
+    const userRows = await db.select('SELECT active_semester_number FROM users WHERE id = $1', [userId]);
+    const activeSem = (userRows as any[])[0]?.active_semester_number || 1;
     for (const e of catchup.conductedExams) {
       const isAwaiting = Boolean(e.isResultAwaiting);
-      await nativeAddExam({
+      const savedExam = await nativeAddExam({
         userId,
         courseId: e.courseId,
         title: e.title,
         examCategory: e.examCategory || 'mtt',
         examType: e.examType || 'theory',
-        examDate: e.examDate || new Date().toISOString().split('T')[0],
+        examDate: e.examDate || getLocalDateString(),
         maxMarks: e.maxMarks ?? 20,
         marksObtained: !isAwaiting ? e.marksObtained : undefined,
         isResultAwaiting: isAwaiting,
+        semesterNumber: activeSem,
         notes: 'Conducted prior to onboarding',
       });
+      if (e.courseId) {
+        const cat = e.examCategory || 'mtt';
+        const assessCat = cat === 'ett' ? 'end' : cat === 'mtt' ? 'mid' : 'continuous';
+        const tag = e.examType === 'practical' || cat === 'viva'
+          ? (cat === 'viva' ? 'viva' : 'practical')
+          : cat === 'project'
+          ? 'project'
+          : 'theory';
+        await nativeSaveAssessmentItem({
+          id: `exitem_${savedExam.id}`,
+          userId,
+          courseId: e.courseId,
+          category: assessCat,
+          customTitle: e.title.trim(),
+          componentTag: tag,
+          rawMaxMarks: e.maxMarks ?? 20,
+          score: !isAwaiting ? e.marksObtained : undefined,
+          examDate: e.examDate || getLocalDateString(),
+          status: !isAwaiting && e.marksObtained !== undefined ? 'declared' : 'completed',
+          semesterNumber: activeSem,
+        });
+      }
     }
   }
 }
@@ -1720,14 +1752,16 @@ export async function nativeSaveAssessmentScheme(scheme: CourseAssessmentScheme)
   if (db) {
     await db.execute(`
       INSERT INTO course_assessment_schemes (
-        id, user_id, course_id, ca_evaluation_rule, ca_weight_mode, ca_best_count,
+        id, user_id, course_id, ca_evaluation_rule, ca_weight_mode, mtt_weight_mode, ett_weight_mode, ca_best_count,
         ca_weightage_total, mtt_weightage_total, ett_weightage_total,
         attendance_weightage_total, has_separate_theory_practical_mtt,
         has_separate_theory_practical_ett, notes, semester_number
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
       ON CONFLICT(user_id, course_id) DO UPDATE SET
         ca_evaluation_rule = excluded.ca_evaluation_rule,
         ca_weight_mode = excluded.ca_weight_mode,
+        mtt_weight_mode = excluded.mtt_weight_mode,
+        ett_weight_mode = excluded.ett_weight_mode,
         ca_best_count = excluded.ca_best_count,
         ca_weightage_total = excluded.ca_weightage_total,
         mtt_weightage_total = excluded.mtt_weightage_total,
@@ -1739,7 +1773,7 @@ export async function nativeSaveAssessmentScheme(scheme: CourseAssessmentScheme)
         semester_number = excluded.semester_number
     `, [
       id, scheme.userId, scheme.courseId, scheme.caEvaluationRule || 'all_mandatory',
-      scheme.caWeightMode || 'equal',
+      scheme.caWeightMode || 'equal', scheme.mttWeightMode || 'equal', scheme.ettWeightMode || 'equal',
       scheme.caBestCount || 2, scheme.caWeightageTotal ?? 25, scheme.mttWeightageTotal ?? 20,
       scheme.ettWeightageTotal ?? 50, scheme.attendanceWeightageTotal ?? 5,
       scheme.hasSeparateTheoryPracticalMtt ? 1 : 0, scheme.hasSeparateTheoryPracticalEtt ? 1 : 0,
@@ -1764,6 +1798,12 @@ export async function nativeSaveAssessmentItem(item: AssessmentItem): Promise<As
   const db = await getNativeDb();
   const id = item.id && item.id.length > 5 ? item.id : `as_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
   const semNum = item.semesterNumber || 1;
+  const resolvedWeightage =
+    item.weightagePercent !== undefined && item.weightagePercent !== null
+      ? item.weightagePercent
+      : item.category === 'continuous' || !item.category
+      ? 12.5
+      : null;
 
   if (db) {
     await db.execute(`
@@ -1773,6 +1813,9 @@ export async function nativeSaveAssessmentItem(item: AssessmentItem): Promise<As
         exam_date, start_time, end_time, room_or_lab, seat_number, status, semester_number
       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0, $12, $13, $14, $15, $16, $17, $18)
       ON CONFLICT(id) DO UPDATE SET
+        course_id = excluded.course_id,
+        scheme_id = excluded.scheme_id,
+        category = excluded.category,
         custom_title = excluded.custom_title,
         component_tag = excluded.component_tag,
         raw_max_marks = excluded.raw_max_marks,
@@ -1789,14 +1832,19 @@ export async function nativeSaveAssessmentItem(item: AssessmentItem): Promise<As
     `, [
       id, item.userId, item.courseId, item.schemeId || null, item.category || 'continuous',
       (item.customTitle || 'Assessment').trim(), item.componentTag || 'general',
-      item.rawMaxMarks ?? 30, item.score ?? null, item.weightagePercent ?? 12.5,
+      item.rawMaxMarks ?? 30, item.score ?? null, resolvedWeightage,
       item.isCompulsory ? 1 : 0, item.examDate || null, item.startTime || null,
       item.endTime || null, item.roomOrLab || null, item.seatNumber || null,
       item.status || 'upcoming', semNum
     ]);
   }
 
-  return { ...item, id, semesterNumber: semNum };
+  return {
+    ...item,
+    id,
+    weightagePercent: resolvedWeightage ?? undefined,
+    semesterNumber: semNum,
+  };
 }
 
 export async function nativeDeleteAssessmentItem(itemId: string, userId: string): Promise<void> {
@@ -1883,9 +1931,11 @@ export async function nativeRestoreStudentData(userId: string, data: StudentData
     await nativeAddTimeSlot({ ...s, courseId: targetCourseId, userId });
   }
 
+  const taskIdMap = new Map<string, string>();
   for (const t of data.tasks || []) {
     const targetCourseId = t.courseId ? courseIdMap.get(t.courseId) : undefined;
-    await nativeAddTask({ ...t, courseId: targetCourseId, userId });
+    const savedTask = await nativeAddTask({ ...t, courseId: targetCourseId, userId });
+    if (t.id) taskIdMap.set(t.id, savedTask.id);
   }
 
   for (const r of data.attendanceRecords || []) {
@@ -1902,9 +1952,11 @@ export async function nativeRestoreStudentData(userId: string, data: StudentData
     ]);
   }
 
+  const examIdMap = new Map<string, string>();
   for (const e of data.exams || []) {
     const targetCourseId = e.courseId ? courseIdMap.get(e.courseId) : undefined;
-    await nativeAddExam({ ...e, courseId: targetCourseId, userId });
+    const savedExam = await nativeAddExam({ ...e, courseId: targetCourseId, userId });
+    if (e.id) examIdMap.set(e.id, savedExam.id);
   }
 
   for (const h of data.holidays || []) {
@@ -1927,9 +1979,17 @@ export async function nativeRestoreStudentData(userId: string, data: StudentData
     const targetCourseId = courseIdMap.get(item.courseId);
     if (!targetCourseId) continue;
     const targetSchemeId = item.schemeId ? schemeIdMap.get(item.schemeId) : undefined;
+    let remappedId = makeId('as');
+    if (item.id?.startsWith('exitem_')) {
+      const mappedExam = examIdMap.get(item.id.slice(7));
+      if (mappedExam) remappedId = `exitem_${mappedExam}`;
+    } else if (item.id?.startsWith('taskca_')) {
+      const mappedTask = taskIdMap.get(item.id.slice(7));
+      if (mappedTask) remappedId = `taskca_${mappedTask}`;
+    }
     await nativeSaveAssessmentItem({
       ...item,
-      id: makeId('as'),
+      id: remappedId,
       courseId: targetCourseId,
       schemeId: targetSchemeId,
       userId,
@@ -1938,6 +1998,11 @@ export async function nativeRestoreStudentData(userId: string, data: StudentData
 
   if (data.attendancePolicy) {
     await nativeSaveAttendancePolicy({ ...data.attendancePolicy, userId });
+  }
+
+  if (Array.isArray(data.semesters) && data.semesters.length > 0) {
+    await db.execute('DELETE FROM academic_semesters WHERE user_id = $1', [userId]);
+    await nativeBackfillSemesters(userId, data.semesters.map((s) => ({ ...s, userId })));
   }
 }
 

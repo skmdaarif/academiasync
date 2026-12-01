@@ -308,6 +308,8 @@ export interface CourseAssessmentScheme {
   userId?: string;
   caEvaluationRule: EvaluationRuleType; // 'all_mandatory' | 'best_n_of_m' | 'hybrid_conditional'
   caWeightMode?: CaWeightMode; // 'equal' (linear division) | 'custom' (explicit per-CA weights)
+  mttWeightMode?: CaWeightMode; // 'equal' | 'custom' for Theory/Practical splits
+  ettWeightMode?: CaWeightMode; // 'equal' | 'custom' for Theory/Practical splits
   caBestCount?: number; // e.g. 2 for "Best 2 of 3"
   caWeightageTotal: number; // e.g. 25 (%)
   mttWeightageTotal: number; // e.g. 20 (%)
@@ -367,9 +369,15 @@ export interface CourseGradeSummary {
   mttEvaluatedItems: EvaluatedComponent[];
   mttScoreAchieved: number; // out of mttWeightageTotal
   mttWeightageTotal: number;
+  mttWeightMode?: CaWeightMode;
+  allocatedMttWeightTotal?: number;
   ettEvaluatedItems: EvaluatedComponent[];
   ettScoreAchieved: number; // out of ettWeightageTotal
   ettWeightageTotal: number;
+  ettWeightMode?: CaWeightMode;
+  allocatedEttWeightTotal?: number;
+  ettScoredWeightTotal?: number;
+  ettRemainingWeightTotal?: number;
   currentInternalScorePct: number; // CAs + MTT + Attendance normalized to 100
   isEligibleForFinals: boolean; // True if >= internalEligibilityThresholdPct
   totalCourseScoreAchieved: number; // sum of weighted scores so far

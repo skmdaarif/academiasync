@@ -11,7 +11,6 @@ import {
   Settings as SettingsIcon,
   BookOpen,
   LogOut,
-  User as UserIcon,
   ChevronDown,
   Award,
   TrendingUp,

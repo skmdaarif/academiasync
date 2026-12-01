@@ -13,7 +13,7 @@
  * 1. Exactly 6 numeric digits (0-9).
  */
 
-export const USERNAME_REGEX = /^[a-zA-Z_][a-zA-Z0-9_\.\^-]{5,24}$/;
+export const USERNAME_REGEX = /^[a-zA-Z_][a-zA-Z0-9_.^-]{5,24}$/;
 
 export interface UsernameValidationResult {
   isValid: boolean;
@@ -33,7 +33,7 @@ export function validateUsername(username: string): UsernameValidationResult {
   const noHash = !/#/.test(raw);
   const length = raw.length >= 6 && raw.length <= 25;
   const firstChar = /^[a-zA-Z_]/.test(raw);
-  const allowedChars = /^[a-zA-Z0-9_\.\^-]+$/.test(raw);
+  const allowedChars = /^[a-zA-Z0-9_.^-]+$/.test(raw);
 
   const isValid = noSpaces && noHash && length && firstChar && allowedChars;
 
