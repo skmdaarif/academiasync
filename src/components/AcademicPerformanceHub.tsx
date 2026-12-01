@@ -1,13 +1,11 @@
 import { useState, useMemo } from 'react';
 import {
-  Course,
   StudentData,
   UserAccount,
   CourseAssessmentScheme,
   AssessmentItem,
   EvaluationRuleType,
   CaWeightMode,
-  ExamComponentTag,
   DEFAULT_ATTENDANCE_POLICY
 } from '../types';
 import { THEMES } from '../styles/themes';
@@ -22,22 +20,15 @@ import {
   GraduationCap,
   Award,
   TrendingUp,
-  AlertTriangle,
-  CheckCircle2,
   Plus,
   Trash2,
   Edit3,
   Sliders,
   Calendar,
-  Layers,
-  Sparkles,
-  ChevronDown,
-  ChevronUp,
   X,
   Target,
   FileText,
   ShieldAlert,
-  Clock,
   Compass
 } from 'lucide-react';
 
@@ -61,13 +52,17 @@ export function AcademicPerformanceHub({
   onOpenVault,
 }: AcademicPerformanceHubProps) {
   const theme = THEMES[state.theme] || THEMES['dark-slate'];
-  const policy = state.attendancePolicy || {
-    ...DEFAULT_ATTENDANCE_POLICY,
-    userId: user.id,
-    gradingScale: user.gradingScale || '10-point',
-    targetCgpa: user.targetCgpa || 8.5,
-    debarmentFloor: user.collegeMinAttendance || 75,
-  };
+  const policy = useMemo(
+    () =>
+      state.attendancePolicy || {
+        ...DEFAULT_ATTENDANCE_POLICY,
+        userId: user.id,
+        gradingScale: user.gradingScale || '10-point',
+        targetCgpa: user.targetCgpa || 8.5,
+        debarmentFloor: user.collegeMinAttendance || 75,
+      },
+    [state.attendancePolicy, user.id, user.gradingScale, user.targetCgpa, user.collegeMinAttendance]
+  );
 
   const boundaries = useMemo(() => getGradeBoundariesForPolicy(policy), [policy]);
 
@@ -964,7 +959,7 @@ export function AcademicPerformanceHub({
                 {whatIfExamScore !== null && (
                   <div className="p-3 rounded-xl bg-white/5 border border-white/5 text-xs space-y-1">
                     {(() => {
-                      const ettWeight = activeSummary.ettWeightageTotal || 50;
+                      const ettWeight = activeSummary.ettWeightageTotal ?? 50;
                       const ettContr = (whatIfExamScore / 100) * ettWeight;
                       const totalSim = activeSummary.caScoreAchieved + activeSummary.mttScoreAchieved + activeSummary.attendanceMarksAwarded + ettContr;
                       const simBound = boundaries.find((b) => totalSim >= b.minPercentage) || boundaries[boundaries.length - 1];

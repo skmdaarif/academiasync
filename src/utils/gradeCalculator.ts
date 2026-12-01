@@ -286,8 +286,8 @@ export function calculateCourseGradeSummary(
     courseId: course.id,
     effectiveAttendancePct: attendanceRes.effectivePct,
     rawAttendancePct: attendanceRes.rawPct,
-    attendanceMarksAwarded: marksRes.marksAwarded,
-    attendanceMaxMarks: marksRes.maxMarks,
+    attendanceMarksAwarded: Math.round(attendanceScoreAchieved * 100) / 100,
+    attendanceMaxMarks: attendanceWeight,
     caEvaluatedItems: caRes.evaluated,
     caScoreAchieved: caRes.totalWeightedScore,
     caWeightageTotal: caWeightTotal,
@@ -330,7 +330,7 @@ export function calculateReverseTargetMarks(
   const lockedInternalScore = summary.caScoreAchieved + summary.mttScoreAchieved + summary.attendanceMarksAwarded;
 
   // Remaining weight is usually ETT weightage
-  const remainingWeight = summary.ettWeightageTotal || 50;
+  const remainingWeight = summary.ettWeightageTotal ?? 50;
   const rawMax = targetExamItem ? targetExamItem.rawMaxMarks : 100;
 
   // Target overall points needed = targetMinPct
@@ -338,7 +338,7 @@ export function calculateReverseTargetMarks(
   const targetRemainingScorePct = remainingWeight > 0 ? (scoreNeededFromRemaining / remainingWeight) * 100 : 0;
   const targetScoreNeeded = Math.round(((targetRemainingScorePct / 100) * rawMax) * 10) / 10;
 
-  const isAchievable = targetRemainingScorePct <= 100;
+  const isAchievable = remainingWeight > 0 ? targetRemainingScorePct <= 100 : scoreNeededFromRemaining <= 0;
 
   let notes = '';
   if (!isAchievable) {
