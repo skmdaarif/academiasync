@@ -416,10 +416,54 @@ const movedItem = db.prepare("SELECT course_id, category FROM assessment_items W
 assert.strictEqual(movedItem.course_id, 'c2');
 assert.strictEqual(movedItem.category, 'mid');
 
-console.log('  ✓ Custom per-CA & MTT/ETT weightage scheme (10 + 10 + 5 = 25 & NULL ETT default) and upsert course/category move verified\n');
+console.log('  ✓ Custom per-CA & MTT/ETT weightage scheme (10 + 10 + 5 = 25 & NULL ETT default) and upsert course/category move verified');
 
 db.close();
 if (fs.existsSync(testDbPath)) fs.unlinkSync(testDbPath);
+
+// Verify nativeDb.ts ALTER TABLE legacy migrations execute cleanly on an older schema
+const legacyDbPath = path.join(process.cwd(), 'data', 'test_native_legacy_mig.db');
+if (fs.existsSync(legacyDbPath)) fs.unlinkSync(legacyDbPath);
+const legacyDb = new Database(legacyDbPath);
+legacyDb.exec(`
+  CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT, pin TEXT);
+  CREATE TABLE academic_semesters (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, semester_number INTEGER NOT NULL);
+  CREATE TABLE courses (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL);
+  CREATE TABLE time_slots (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, course_id TEXT NOT NULL);
+  CREATE TABLE exams (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT NOT NULL);
+  CREATE TABLE tasks (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT NOT NULL);
+  CREATE TABLE attendance_records (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, course_id TEXT NOT NULL);
+  CREATE TABLE academic_holidays (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT NOT NULL);
+  CREATE TABLE schedule_overrides (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, date TEXT NOT NULL);
+  CREATE TABLE course_assessment_schemes (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, course_id TEXT NOT NULL);
+  CREATE TABLE assessment_items (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, course_id TEXT NOT NULL);
+`);
+const nativeDbSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'services', 'nativeDb.ts'), 'utf8');
+const alterRegex = /db\.execute\((['"`])(ALTER TABLE [^;]+ADD COLUMN [^;]+;)\1\)/g;
+const alterStatements = [];
+let alterMatch;
+while ((alterMatch = alterRegex.exec(nativeDbSrc)) !== null) {
+  alterStatements.push(alterMatch[2].replace(/\\'/g, "'"));
+}
+assert.ok(alterStatements.length >= 30, `Expected >= 30 nativeDb ALTER TABLE migrations, found ${alterStatements.length}`);
+for (const stmt of alterStatements) {
+  legacyDb.exec(stmt);
+}
+const legacyUserCols = legacyDb.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+const legacyCourseCols = legacyDb.prepare('PRAGMA table_info(courses)').all().map((c) => c.name);
+const legacyExamCols = legacyDb.prepare('PRAGMA table_info(exams)').all().map((c) => c.name);
+const legacySlotCols = legacyDb.prepare('PRAGMA table_info(time_slots)').all().map((c) => c.name);
+const legacyAssessCols = legacyDb.prepare('PRAGMA table_info(assessment_items)').all().map((c) => c.name);
+const legacySchemeCols = legacyDb.prepare('PRAGMA table_info(course_assessment_schemes)').all().map((c) => c.name);
+assert.ok(legacyUserCols.includes('active_semester_number') && legacyUserCols.includes('require_pin_on_switch') && legacyUserCols.includes('roll_number'));
+assert.ok(legacyCourseCols.includes('semester_number') && legacyCourseCols.includes('bonus_classes'));
+assert.ok(legacyExamCols.includes('seat_number') && legacyExamCols.includes('is_result_awaiting'));
+assert.ok(legacySlotCols.includes('duration_multiplier') && legacySlotCols.includes('semester_number'));
+assert.ok(legacyAssessCols.includes('exam_date') && legacyAssessCols.includes('status') && legacyAssessCols.includes('semester_number'));
+assert.ok(legacySchemeCols.includes('has_separate_theory_practical_ett') && legacySchemeCols.includes('semester_number'));
+legacyDb.close();
+if (fs.existsSync(legacyDbPath)) fs.unlinkSync(legacyDbPath);
+console.log(`  ✓ nativeDb.ts legacy-schema migration verified (${alterStatements.length} ALTER TABLE columns applied)\n`);
 
 // ============================================================================
 // TEST 5: Live Express HTTP Server End-to-End Test
@@ -745,8 +789,28 @@ try {
   });
   assert.strictEqual(polRes.status, 200);
 
-  // 5h6. Full Atomic Data Restore & Link Preservation Verification
+  // 5h6. Full Atomic Data Restore & Link Preservation Verification (incl. deterministic acitem_ exam upsert + remap + userId parity)
+  const detExamRes = await fetch(`${API}/exams`, {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({
+      id: 'acitem_as_ca2',
+      userId: user.id,
+      courseId,
+      title: 'CA 2 Synced Exam',
+      examCategory: 'ca',
+      examType: 'Midterm',
+      examDate: '2026-10-15',
+      maxMarks: 20,
+    }),
+  });
+  assert.strictEqual(detExamRes.status, 201);
+  const detExamSaved = await detExamRes.json();
+  assert.strictEqual(detExamSaved.id, 'acitem_as_ca2', 'POST /api/exams must preserve deterministic acitem_ caller id');
+
   const preRestoreData = await (await fetch(`${API}/data/${user.id}`, { headers: authHeaders })).json();
+  assert.strictEqual(preRestoreData.profile?.id, user.id, 'GET /api/data/:userId must return profile snapshot');
+  assert.strictEqual(preRestoreData.profile?.name, 'Aarif Khan');
   const restoreRes = await fetch(`${API}/data/restore`, {
     method: 'POST',
     headers: authHeaders,
@@ -757,15 +821,26 @@ try {
   assert.strictEqual(restored.courses[0].bonusClasses, 2, 'Restore must preserve OD bonus_classes');
   assert.strictEqual(restored.courses[0].bonusReason, 'Hackathon OD');
   assert.strictEqual(restored.attendancePolicy?.targetCgpa, 9.2, 'Restore must preserve attendancePolicy');
+  assert.strictEqual(restored.tasks[0].userId, user.id, 'Restore must return userId on tasks');
+  assert.strictEqual(restored.timeSlots[0].userId, user.id, 'Restore must return userId on timeSlots');
   assert.strictEqual(restored.tasks[0].caComponentId, 'CA-ASSIGN-1', 'Restore must preserve task CA linkage');
   assert.strictEqual(restored.tasks[0].scoreObtained, 24.5);
   assert.strictEqual(restored.assessmentSchemes[0].ettWeightMode, 'custom');
   assert.strictEqual(restored.assessmentSchemes[0].hasSeparateTheoryPracticalEtt, true);
   const restoredTaskId = restored.tasks[0].id;
   const restoredExam = restored.exams.find((e) => e.title === 'Midterm Examination 2026');
+  const restoredCa2 = restored.assessments.find((a) => a.customTitle === 'CA 2');
+  const restoredSyncedAcExam = restored.exams.find((e) => e.title === 'CA 2 Synced Exam');
   assert.ok(restored.assessments.some((a) => a.id === `taskca_${restoredTaskId}`), 'Restore must preserve taskca_ sync link');
   assert.ok(restored.assessments.some((a) => a.id === `exitem_${restoredExam.id}` && a.category === 'mid' && a.weightagePercent === null), 'Restore must preserve exitem_ sync link and NULL MTT weight');
-  console.log('  ✓ Full atomic backup restore (OD credits, policy, task CA, scheme modes & sync links) verified');
+  assert.ok(restoredCa2 && restoredSyncedAcExam && restoredSyncedAcExam.id === `acitem_${restoredCa2.id}`, 'Restore must remap acitem_<id> exam ID to match remapped assessment ID');
+
+  const delSyncedExamRes = await fetch(`${API}/exams/${restoredSyncedAcExam.id}`, {
+    method: 'DELETE',
+    headers: authHeaders,
+  });
+  assert.strictEqual(delSyncedExamRes.status, 200, 'DELETE /api/exams/:id must delete synced exam');
+  console.log('  ✓ Full atomic backup restore (OD credits, policy, taskca_/exitem_/acitem_ sync links, userId parity & exam delete) verified');
 
   // 5h7. Semester Promotion with Start/End Dates
   const promRes = await fetch(`${API}/semesters/promote`, {

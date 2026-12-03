@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { UserAccount, StudentData, AdmissionType, AcademicSemester, MidSemCatchupData, MidSemCatchupTask, MidSemCatchupExam, TaskPriority, ExamCategory } from '../types';
-import { apiLogin, apiRegister, apiCheckHealth, apiGetSavedProfiles, apiFetchStudentData } from '../services/api';
+import { apiLogin, apiRegister, apiCheckHealth, apiGetSavedProfiles, apiFetchStudentData, apiSeedDemoUser } from '../services/api';
 import { COUNTRIES_UNIVERSITIES } from '../data/universities';
 import { DEGREE_PROGRAMS, getSemestersForDegree } from '../data/degrees';
 import { getDemoStudentUser, getDemoStudentData } from '../data/demoSchedule';
@@ -103,9 +103,14 @@ export function AuthScreen({ onAuthenticated, sessionExpiredNotice }: AuthScreen
   const [pinError, setPinError] = useState('');
 
   useEffect(() => {
-    apiGetSavedProfiles().then((profiles) => {
-      setSavedProfiles(profiles);
-    });
+    apiGetSavedProfiles()
+      .then((profiles) => {
+        setSavedProfiles(profiles);
+      })
+      .catch((err: any) => {
+        console.error('Failed to load saved profiles:', err);
+        setError(err?.message || 'Unable to load saved student profiles.');
+      });
   }, [isSignUp]);
 
   const handleSelectSavedProfile = async (profile: UserAccount) => {
@@ -326,10 +331,19 @@ export function AuthScreen({ onAuthenticated, sessionExpiredNotice }: AuthScreen
     }
   };
 
-  const handleLoadDemo = () => {
-    const demoUser = getDemoStudentUser();
-    const demoData = getDemoStudentData();
-    onAuthenticated(demoUser, demoData);
+  const handleLoadDemo = async () => {
+    setError('');
+    setLoading(true);
+    try {
+      const demoUser = getDemoStudentUser();
+      const demoData = getDemoStudentData();
+      const seededData = await apiSeedDemoUser(demoUser, demoData);
+      onAuthenticated(demoUser, seededData);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to initialize demo schedule.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (

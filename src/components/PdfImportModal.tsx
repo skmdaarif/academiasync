@@ -25,7 +25,12 @@ interface PdfImportModalProps {
   user: UserAccount;
   state: StudentData;
   onClose: () => void;
-  onApplyImport: (newCourses: Course[], newSlots: TimeSlot[], updatedUserMetadata?: Partial<UserAccount>) => void;
+  onApplyImport: (
+    newCourses: Course[],
+    newSlots: TimeSlot[],
+    updatedUserMetadata?: Partial<UserAccount>,
+    options?: { replaceExisting?: boolean }
+  ) => Promise<boolean | void> | void;
 }
 
 export function PdfImportModal({
@@ -46,9 +51,10 @@ export function PdfImportModal({
   const [selectedGroup, setSelectedGroup] = useState<string>('All');
   // Set of selected slot IDs
   const [selectedSlotIds, setSelectedSlotIds] = useState<Set<string>>(new Set());
-  // Import mode
-  const [replaceExisting, setReplaceExisting] = useState(true);
+  // Import mode (merge preserves manual subjects by default unless checked)
+  const [replaceExisting, setReplaceExisting] = useState(false);
   const [updateProfile, setUpdateProfile] = useState(true);
+  const [isImporting, setIsImporting] = useState(false);
 
   // Mid-Semester Attendance Baseline per Course (Slot-frequency aware)
   const isMidSemester = Boolean(user.semesterStartDate && user.semesterStartDate < getLocalDateString());
@@ -170,8 +176,8 @@ export function PdfImportModal({
     });
   };
 
-  const handleImportSubmit = () => {
-    if (!parsedData) return;
+  const handleImportSubmit = async () => {
+    if (!parsedData || isImporting) return;
 
     // Build Course objects
     const courseMap = new Map<string, Course>();
@@ -228,14 +234,20 @@ export function PdfImportModal({
       }
     }
 
-    confetti({
-      particleCount: 50,
-      spread: 70,
-      origin: { y: 0.6 },
-    });
-
-    onApplyImport(coursesArray, finalSlots, updatedProfile);
-    onClose();
+    setIsImporting(true);
+    try {
+      const ok = await onApplyImport(coursesArray, finalSlots, updatedProfile, { replaceExisting });
+      if (ok !== false) {
+        confetti({
+          particleCount: 50,
+          spread: 70,
+          origin: { y: 0.6 },
+        });
+        onClose();
+      }
+    } finally {
+      setIsImporting(false);
+    }
   };
 
   return (
@@ -614,17 +626,30 @@ export function PdfImportModal({
               </div>
             </div>
 
-            {/* Profile sync toggle */}
-            <div className="p-3 rounded-2xl bg-white/5 border border-white/5 flex items-center justify-between">
-              <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={updateProfile}
-                  onChange={(e) => setUpdateProfile(e.target.checked)}
-                  className="rounded text-indigo-500 focus:ring-0"
-                />
-                Update profile with detected VID ({parsedData.studentMetadata.vid || 'N/A'}) & Section ({parsedData.studentMetadata.section || 'N/A'})
-              </label>
+            {/* Profile sync & merge toggles */}
+            <div className="p-3 rounded-2xl bg-white/5 border border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={updateProfile}
+                    onChange={(e) => setUpdateProfile(e.target.checked)}
+                    className="rounded text-indigo-500 focus:ring-0"
+                  />
+                  Update profile with detected VID ({parsedData.studentMetadata.vid || 'N/A'}) & Section ({parsedData.studentMetadata.section || 'N/A'})
+                </label>
+                {state.courses.length > 0 && (
+                  <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={replaceExisting}
+                      onChange={(e) => setReplaceExisting(e.target.checked)}
+                      className="rounded text-rose-500 focus:ring-0"
+                    />
+                    Replace existing active-semester courses not in this PDF (uncheck to preserve manual subjects)
+                  </label>
+                )}
+              </div>
 
               <button
                 type="button"
@@ -632,7 +657,7 @@ export function PdfImportModal({
                   setParsedData(null);
                   setSelectedSlotIds(new Set());
                 }}
-                className="text-xs text-slate-400 hover:text-white underline"
+                className="text-xs text-slate-400 hover:text-white underline self-start sm:self-center shrink-0"
               >
                 Upload Different File
               </button>
@@ -643,7 +668,8 @@ export function PdfImportModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white"
+                disabled={isImporting}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white disabled:opacity-50"
               >
                 Cancel
               </button>
@@ -651,15 +677,15 @@ export function PdfImportModal({
               <button
                 type="button"
                 onClick={handleImportSubmit}
-                disabled={selectedSlotIds.size === 0}
+                disabled={isImporting || selectedSlotIds.size === 0}
                 className="px-6 py-2.5 rounded-xl text-xs font-bold text-white shadow-lg flex items-center gap-2 transition-all hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed"
                 style={{
                   backgroundColor: theme.accent,
                   boxShadow: `0 0 15px ${theme.accentGlow}`,
                 }}
               >
-                <Check className="w-4 h-4" />
-                Populate Timetable ({selectedSlotIds.size} Classes)
+                {isImporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                {isImporting ? 'Saving to Database...' : `Populate Timetable (${selectedSlotIds.size} Classes)`}
               </button>
             </div>
           </div>

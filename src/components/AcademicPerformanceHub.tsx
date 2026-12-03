@@ -231,18 +231,17 @@ export function AcademicPerformanceHub({
     const count = groupItems.length;
     const base = Math.round((total / count) * 100) / 100;
 
-    await Promise.all(
-      groupItems.map((item, idx) => {
-        const wt =
-          idx === count - 1
-            ? Math.round((total - base * (count - 1)) * 100) / 100
-            : base;
-        return onSaveAssessmentItem({
-          ...item,
-          weightagePercent: Math.max(0, wt),
-        });
-      })
-    );
+    for (let idx = 0; idx < count; idx++) {
+      const item = groupItems[idx];
+      const wt =
+        idx === count - 1
+          ? Math.round((total - base * (count - 1)) * 100) / 100
+          : base;
+      await onSaveAssessmentItem({
+        ...item,
+        weightagePercent: Math.max(0, wt),
+      });
+    }
   };
 
   const handleSwitchWeightMode = async (category: 'continuous' | 'mid' | 'end', mode: CaWeightMode) => {
@@ -273,18 +272,17 @@ export function AcademicPerformanceHub({
       if (groupItems.length > 0 && Math.abs(allocated - total) > 0.05) {
         const count = groupItems.length;
         const base = Math.round((total / count) * 100) / 100;
-        await Promise.all(
-          groupItems.map((item, idx) => {
-            const wt =
-              idx === count - 1
-                ? Math.round((total - base * (count - 1)) * 100) / 100
-                : base;
-            return onSaveAssessmentItem({
-              ...item,
-              weightagePercent: Math.max(0, wt),
-            });
-          })
-        );
+        for (let idx = 0; idx < count; idx++) {
+          const item = groupItems[idx];
+          const wt =
+            idx === count - 1
+              ? Math.round((total - base * (count - 1)) * 100) / 100
+              : base;
+          await onSaveAssessmentItem({
+            ...item,
+            weightagePercent: Math.max(0, wt),
+          });
+        }
       }
       setEditingItem((prev) => {
         if (!prev || prev.category !== category) return prev;

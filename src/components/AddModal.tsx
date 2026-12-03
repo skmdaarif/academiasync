@@ -26,11 +26,11 @@ interface AddModalProps {
   defaultTargetAttendance?: number;
   initialSlot?: TimeSlot | null;
   onClose: () => void;
-  onAddSlot: (slot: Omit<TimeSlot, 'id' | 'userId'>) => void;
-  onUpdateSlot?: (slot: TimeSlot) => void;
-  onAddTask: (task: Omit<Task, 'id' | 'createdAt' | 'userId'>) => void;
-  onAddCourse: (course: Omit<Course, 'id' | 'userId'>) => void;
-  onAddExam?: (exam: Omit<Exam, 'id' | 'createdAt' | 'userId'>) => void;
+  onAddSlot: (slot: Omit<TimeSlot, 'id' | 'userId'>) => Promise<boolean | void> | void;
+  onUpdateSlot?: (slot: TimeSlot) => Promise<boolean | void> | void;
+  onAddTask: (task: Omit<Task, 'id' | 'createdAt' | 'userId'>) => Promise<boolean | void> | void;
+  onAddCourse: (course: Omit<Course, 'id' | 'userId'>) => Promise<boolean | void> | void;
+  onAddExam?: (exam: Omit<Exam, 'id' | 'createdAt' | 'userId'>) => Promise<boolean | void> | void;
 }
 
 const PRESET_COLORS = [
@@ -59,6 +59,7 @@ export function AddModal({
   onAddExam,
 }: AddModalProps) {
   const theme = THEMES[state.theme] || THEMES['dark-slate'];
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Slot Form State
   const [slotCourseId, setSlotCourseId] = useState<string>(initialSlot?.courseId || state.courses[0]?.id || '');
@@ -145,8 +146,9 @@ export function AddModal({
     state.courses
   );
 
-  const handleSlotSubmit = (e: React.FormEvent) => {
+  const handleSlotSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setSlotError('');
     if (!slotCourseId) {
       setSlotError('Please select a course.');
@@ -179,44 +181,49 @@ export function AddModal({
       return;
     }
 
-    if (initialSlot && onUpdateSlot) {
-      onUpdateSlot({
-        ...initialSlot,
-        courseId: slotCourseId,
-        day: slotDay,
-        startTime: slotStartTime,
-        endTime: slotEndTime,
-        room: slotRoom.trim() || undefined,
-        type: slotType,
-        durationMultiplier: slotMultiplier,
-        recurrence: slotRecurrence,
-        isOneOff: slotIsOneOff,
-        specificDate: slotIsOneOff ? slotSpecificDate : undefined,
-        batch: slotBatch.trim() || undefined,
-        notes: slotNotes.trim() || undefined,
-      });
-    } else {
-      onAddSlot({
-        courseId: slotCourseId,
-        day: slotDay,
-        startTime: slotStartTime,
-        endTime: slotEndTime,
-        room: slotRoom.trim() || undefined,
-        type: slotType,
-        durationMultiplier: slotMultiplier,
-        recurrence: slotRecurrence,
-        isOneOff: slotIsOneOff,
-        specificDate: slotIsOneOff ? slotSpecificDate : undefined,
-        batch: slotBatch.trim() || undefined,
-        notes: slotNotes.trim() || undefined,
-      });
+    setIsSubmitting(true);
+    try {
+      const ok = initialSlot && onUpdateSlot
+        ? await onUpdateSlot({
+            ...initialSlot,
+            courseId: slotCourseId,
+            day: slotDay,
+            startTime: slotStartTime,
+            endTime: slotEndTime,
+            room: slotRoom.trim() || undefined,
+            type: slotType,
+            durationMultiplier: slotMultiplier,
+            recurrence: slotRecurrence,
+            isOneOff: slotIsOneOff,
+            specificDate: slotIsOneOff ? slotSpecificDate : undefined,
+            batch: slotBatch.trim() || undefined,
+            notes: slotNotes.trim() || undefined,
+          })
+        : await onAddSlot({
+            courseId: slotCourseId,
+            day: slotDay,
+            startTime: slotStartTime,
+            endTime: slotEndTime,
+            room: slotRoom.trim() || undefined,
+            type: slotType,
+            durationMultiplier: slotMultiplier,
+            recurrence: slotRecurrence,
+            isOneOff: slotIsOneOff,
+            specificDate: slotIsOneOff ? slotSpecificDate : undefined,
+            batch: slotBatch.trim() || undefined,
+            notes: slotNotes.trim() || undefined,
+          });
+      if (ok !== false) {
+        onClose();
+      }
+    } finally {
+      setIsSubmitting(false);
     }
-    onClose();
   };
 
-  const handleTaskSubmit = (e: React.FormEvent) => {
+  const handleTaskSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!taskTitle.trim()) return;
+    if (isSubmitting || !taskTitle.trim()) return;
 
     const validSubtasks = subtaskInputs
       .filter((s) => s.trim().length > 0)
@@ -226,74 +233,94 @@ export function AddModal({
         completed: false,
       }));
 
-    onAddTask({
-      title: taskTitle.trim(),
-      description: taskDesc.trim() || undefined,
-      courseId: taskCourseId || undefined,
-      dueDate: taskDueDate,
-      dueTime: taskDueTime,
-      priority: taskPriority,
-      status: 'todo',
-      category: taskCategory,
-      submissionUrl: taskSubmissionUrl.trim() || undefined,
-      caComponentId: taskCaComponentId.trim() || undefined,
-      scoreObtained: taskScoreObtained !== '' ? parseFloat(taskScoreObtained) : undefined,
-      maxScore: taskMaxScore !== '' ? parseFloat(taskMaxScore) : undefined,
-      subtasks: validSubtasks.length > 0 ? validSubtasks : undefined,
-    });
-    onClose();
+    setIsSubmitting(true);
+    try {
+      const ok = await onAddTask({
+        title: taskTitle.trim(),
+        description: taskDesc.trim() || undefined,
+        courseId: taskCourseId || undefined,
+        dueDate: taskDueDate,
+        dueTime: taskDueTime,
+        priority: taskPriority,
+        status: 'todo',
+        category: taskCategory,
+        submissionUrl: taskSubmissionUrl.trim() || undefined,
+        caComponentId: taskCaComponentId.trim() || undefined,
+        scoreObtained: taskScoreObtained !== '' ? parseFloat(taskScoreObtained) : undefined,
+        maxScore: taskMaxScore !== '' ? parseFloat(taskMaxScore) : undefined,
+        subtasks: validSubtasks.length > 0 ? validSubtasks : undefined,
+      });
+      if (ok !== false) {
+        onClose();
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
-  const handleCourseSubmit = (e: React.FormEvent) => {
+  const handleCourseSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!courseCode.trim() || !courseName.trim()) return;
+    if (isSubmitting || !courseCode.trim() || !courseName.trim()) return;
 
     const totalHeld = isMidSemester ? Math.max(0, pastTotalClasses) : 0;
     const attended = isMidSemester ? Math.min(totalHeld, Math.max(0, pastAttendedClasses)) : 0;
 
-    onAddCourse({
-      code: courseCode.trim().toUpperCase(),
-      name: courseName.trim(),
-      professor: courseProf.trim() || undefined,
-      defaultRoom: courseRoom.trim() || undefined,
-      color: courseColor,
-      credits: courseCredits,
-      attendanceGoal: courseTarget,
-      syllabusUrl: courseSyllabusUrl.trim() || undefined,
-      driveFolderLink: courseDriveLink.trim() || undefined,
-      professorEmail: courseProfEmail.trim() || undefined,
-      cabinRoom: courseCabinRoom.trim() || undefined,
-      totalClasses: 0,
-      attendedClasses: 0,
-      baselineClassesHeld: totalHeld,
-      baselineAttendedClasses: attended,
-    });
-    onClose();
+    setIsSubmitting(true);
+    try {
+      const ok = await onAddCourse({
+        code: courseCode.trim().toUpperCase(),
+        name: courseName.trim(),
+        professor: courseProf.trim() || undefined,
+        defaultRoom: courseRoom.trim() || undefined,
+        color: courseColor,
+        credits: courseCredits,
+        attendanceGoal: courseTarget,
+        syllabusUrl: courseSyllabusUrl.trim() || undefined,
+        driveFolderLink: courseDriveLink.trim() || undefined,
+        professorEmail: courseProfEmail.trim() || undefined,
+        cabinRoom: courseCabinRoom.trim() || undefined,
+        totalClasses: 0,
+        attendedClasses: 0,
+        baselineClassesHeld: totalHeld,
+        baselineAttendedClasses: attended,
+      });
+      if (ok !== false) {
+        onClose();
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
-  const handleExamSubmit = (e: React.FormEvent) => {
+  const handleExamSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!examTitle.trim()) return;
+    if (isSubmitting || !examTitle.trim()) return;
 
-    if (onAddExam) {
-      onAddExam({
-        title: examTitle.trim(),
-        courseId: examCourseId || undefined,
-        examCategory,
-        examType,
-        examDate,
-        startTime: examStartTime,
-        endTime: examEndTime,
-        roomOrLab: examRoomOrLab.trim() || undefined,
-        seatNumber: examSeatNumber.trim() || undefined,
-        session: examSession,
-        maxMarks: examMaxMarks || 100,
-        marksObtained: examIsConducted && !examIsResultAwaiting && examMarksObtained ? parseFloat(examMarksObtained) : undefined,
-        isResultAwaiting: examIsConducted && examIsResultAwaiting,
-        semesterNumber: state.activeSemesterNumber || 1,
-      });
+    setIsSubmitting(true);
+    try {
+      if (onAddExam) {
+        const ok = await onAddExam({
+          title: examTitle.trim(),
+          courseId: examCourseId || undefined,
+          examCategory,
+          examType,
+          examDate,
+          startTime: examStartTime,
+          endTime: examEndTime,
+          roomOrLab: examRoomOrLab.trim() || undefined,
+          seatNumber: examSeatNumber.trim() || undefined,
+          session: examSession,
+          maxMarks: examMaxMarks || 100,
+          marksObtained: examIsConducted && !examIsResultAwaiting && examMarksObtained ? parseFloat(examMarksObtained) : undefined,
+          isResultAwaiting: examIsConducted && examIsResultAwaiting,
+          semesterNumber: state.activeSemesterNumber || 1,
+        });
+        if (ok === false) return;
+      }
+      onClose();
+    } finally {
+      setIsSubmitting(false);
     }
-    onClose();
   };
 
   return (
@@ -571,11 +598,11 @@ export function AddModal({
               </button>
               <button
                 type="submit"
-                disabled={state.courses.length === 0}
+                disabled={isSubmitting || state.courses.length === 0}
                 className="px-6 py-2.5 rounded-xl text-xs font-bold text-white shadow-lg transition-transform hover:scale-105 disabled:opacity-50"
                 style={{ backgroundColor: theme.accent }}
               >
-                {initialSlot ? 'Save Slot Changes' : 'Add Class Slot'}
+                {isSubmitting ? 'Saving...' : initialSlot ? 'Save Slot Changes' : 'Add Class Slot'}
               </button>
             </div>
           </form>
@@ -793,10 +820,11 @@ export function AddModal({
               </button>
               <button
                 type="submit"
-                className="px-6 py-2.5 rounded-xl text-xs font-bold text-white shadow-lg transition-transform hover:scale-105"
+                disabled={isSubmitting}
+                className="px-6 py-2.5 rounded-xl text-xs font-bold text-white shadow-lg transition-transform hover:scale-105 disabled:opacity-50"
                 style={{ backgroundColor: theme.accent }}
               >
-                Create Task
+                {isSubmitting ? 'Saving...' : 'Create Task'}
               </button>
             </div>
           </form>
@@ -1068,10 +1096,11 @@ export function AddModal({
               </button>
               <button
                 type="submit"
-                className="px-6 py-2.5 rounded-xl text-xs font-bold text-white shadow-lg transition-transform hover:scale-105"
+                disabled={isSubmitting}
+                className="px-6 py-2.5 rounded-xl text-xs font-bold text-white shadow-lg transition-transform hover:scale-105 disabled:opacity-50"
                 style={{ backgroundColor: theme.accent }}
               >
-                Register Course
+                {isSubmitting ? 'Saving...' : 'Register Course'}
               </button>
             </div>
           </form>
@@ -1318,9 +1347,10 @@ export function AddModal({
               </button>
               <button
                 type="submit"
-                className="px-6 py-2.5 rounded-xl text-xs font-bold text-white shadow-lg bg-rose-600 hover:bg-rose-500 transition-transform hover:scale-105"
+                disabled={isSubmitting}
+                className="px-6 py-2.5 rounded-xl text-xs font-bold text-white shadow-lg bg-rose-600 hover:bg-rose-500 transition-transform hover:scale-105 disabled:opacity-50"
               >
-                Schedule Exam
+                {isSubmitting ? 'Saving...' : 'Schedule Exam'}
               </button>
             </div>
           </form>

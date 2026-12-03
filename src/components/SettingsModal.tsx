@@ -17,6 +17,7 @@ import { getLocalDateString } from '../utils/timeUtils';
 import { isNativeApp } from '../services/platform';
 import { validateUsername, validate6DigitPin } from '../utils/usernameValidation';
 import { apiVerifyUserCredential } from '../services/api';
+import { useConfirm } from './ConfirmDialog';
 import { 
   X, 
   User, 
@@ -86,6 +87,7 @@ export function SettingsModal({
   onOpenVault,
   onApplyMidSemCatchup,
 }: SettingsModalProps) {
+  const { confirm, showAlert } = useConfirm();
   const handleSync = onSyncToSQLite || onSyncToPostgres;
   const theme = THEMES[state.theme] || THEMES['dark-slate'];
 
@@ -143,13 +145,13 @@ export function SettingsModal({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
     if (isNativeApp() && formData.username && formData.username.trim()) {
       const uRes = validateUsername(formData.username.trim());
       if (!uRes.isValid) {
-        alert(uRes.error || 'Please enter a valid username.');
+        await showAlert(uRes.error || 'Please enter a valid username.', 'Invalid Username');
         return;
       }
     }
@@ -157,13 +159,13 @@ export function SettingsModal({
     if (formData.pin && formData.pin.trim()) {
       const pRes = validate6DigitPin(formData.pin.trim());
       if (!pRes.isValid) {
-        alert(pRes.error || 'PIN must be exactly 6 numeric digits.');
+        await showAlert(pRes.error || 'PIN must be exactly 6 numeric digits.', 'Invalid PIN');
         return;
       }
     }
 
     if (formData.semesterStartDate && formData.classesEndDate && formData.classesEndDate < formData.semesterStartDate) {
-      alert('Classes End Date cannot be earlier than Classes Start Date.');
+      await showAlert('Classes End Date cannot be earlier than Classes Start Date.', 'Invalid Date');
       return;
     }
 
@@ -176,9 +178,9 @@ export function SettingsModal({
       targetCgpa: policyData.targetCgpa,
       gradingScale: policyData.gradingScale,
     };
-    onUpdateUser(updatedUser);
+    await onUpdateUser(updatedUser);
     if (onSaveAttendancePolicy) {
-      onSaveAttendancePolicy({
+      await onSaveAttendancePolicy({
         ...policyData,
         userId: user.id,
         debarmentFloor: formData.collegeMinAttendance || policyData.debarmentFloor,
@@ -191,8 +193,13 @@ export function SettingsModal({
     }, 1000);
   };
 
-  const handleClearData = () => {
-    if (window.confirm('Are you sure you want to erase all your courses, schedule slots, and tasks to start fresh? This cannot be undone.')) {
+  const handleClearData = async () => {
+    const ok = await confirm({
+      title: 'Erase All Semester Data?',
+      message: 'Are you sure you want to erase all your courses, schedule slots, exams, and tasks to start fresh? This cannot be undone.',
+      confirmLabel: 'Erase All Data',
+    });
+    if (ok) {
       onClearAllData();
       onClose();
     }
@@ -1282,8 +1289,13 @@ export function SettingsModal({
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          if (window.confirm(`Delete course ${course.code} and its scheduled slots?`)) {
+                        onClick={async () => {
+                          const ok = await confirm({
+                            title: 'Delete Course?',
+                            message: `Delete course ${course.code} and its scheduled slots?`,
+                            confirmLabel: 'Delete',
+                          });
+                          if (ok) {
                             onDeleteCourse(course.id);
                           }
                         }}

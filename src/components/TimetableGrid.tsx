@@ -12,6 +12,7 @@ import { THEMES } from '../styles/themes';
 import { DAYS_ORDER, getTodayDayName, formatTime12h, parseTimeToMinutes, getSlotDurationMultiplier, isHolidayDate, getEffectiveDayOfWeek, getLocalDateString } from '../utils/timeUtils';
 import { detectAllClashes } from '../utils/clashDetector';
 import { getStoredPreference, setStoredPreference } from '../services/platform';
+import { useConfirm } from './ConfirmDialog';
 import { 
   Clock, 
   MapPin, 
@@ -85,6 +86,7 @@ export function TimetableGrid({
   onDeleteAttendanceRecord,
   onOpenSettings,
 }: TimetableGridProps) {
+  const { confirm } = useConfirm();
   const todayName = getTodayDayName(state.scheduleOverrides);
   const [selectedDay, setSelectedDay] = useState<DayOfWeek>(todayName);
   const [viewMode, setViewMode] = useState<'daily' | 'weekly'>('daily');
@@ -547,8 +549,13 @@ export function TimetableGrid({
               {onDeleteCourse && (
                 <button
                   type="button"
-                  onClick={() => {
-                    if (window.confirm(`Delete course ${course.code} (${course.name}) and all its timetable class slots?`)) {
+                  onClick={async () => {
+                    const ok = await confirm({
+                      title: 'Delete Course?',
+                      message: `Delete course ${course.code} (${course.name}) and all its timetable class slots?`,
+                      confirmLabel: 'Delete',
+                    });
+                    if (ok) {
                       onDeleteCourse(course.id);
                     }
                   }}
@@ -1285,8 +1292,13 @@ export function TimetableGrid({
                 {onDeleteCourse && (
                   <button
                     type="button"
-                    onClick={() => {
-                      if (window.confirm(`Delete course ${editingCourse.code} (${editingCourse.name}) and all its scheduled class slots?`)) {
+                    onClick={async () => {
+                      const ok = await confirm({
+                        title: 'Delete Course?',
+                        message: `Delete course ${editingCourse.code} (${editingCourse.name}) and all its scheduled class slots?`,
+                        confirmLabel: 'Delete',
+                      });
+                      if (ok) {
                         onDeleteCourse(editingCourse.id);
                         setEditingCourse(null);
                       }

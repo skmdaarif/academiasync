@@ -23,6 +23,20 @@ import {
 let dbInstance: any = null;
 let initPromise: Promise<any> | null = null;
 let lastNativeDbError: string | null = null;
+let writeQueue: Promise<any> = Promise.resolve();
+
+/**
+ * Serializes all SQLite write transactions/operations sequentially so concurrent
+ * UI saves never collide with SQLITE_BUSY across tauri-plugin-sql pooled connections.
+ */
+function runSerializedWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const run = writeQueue.then(fn, fn);
+  writeQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
 
 /**
  * Returns the native SQLite database instance via @tauri-apps/plugin-sql.
@@ -38,7 +52,9 @@ export async function getNativeDb() {
       const { default: Database } = await import('@tauri-apps/plugin-sql');
       const db = await Database.load('sqlite:academiasync.db');
 
-      // Enable foreign keys
+      // Enable WAL journal mode, lock busy timeout, and foreign keys
+      try { await db.execute('PRAGMA journal_mode = WAL;'); } catch {}
+      try { await db.execute('PRAGMA busy_timeout = 5000;'); } catch {}
       await db.execute('PRAGMA foreign_keys = ON;');
 
       // 1. Users Table
@@ -386,16 +402,71 @@ export async function getNativeDb() {
       try { await db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email) WHERE email IS NOT NULL;'); } catch {}
       try { await db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL;'); } catch {}
 
+      try { await db.execute('ALTER TABLE users ADD COLUMN admission_type TEXT DEFAULT \'fresh\';'); } catch {}
+      try { await db.execute('ALTER TABLE users ADD COLUMN active_semester_number INTEGER DEFAULT 1;'); } catch {}
+      try { await db.execute('ALTER TABLE users ADD COLUMN semester_start_date TEXT;'); } catch {}
+      try { await db.execute('ALTER TABLE users ADD COLUMN classes_end_date TEXT;'); } catch {}
+      try { await db.execute('ALTER TABLE users ADD COLUMN student_batch TEXT;'); } catch {}
+      try { await db.execute("ALTER TABLE users ADD COLUMN excused_policy TEXT DEFAULT 'exemption';"); } catch {}
+      try { await db.execute('ALTER TABLE users ADD COLUMN initial_attendance_pct REAL;'); } catch {}
+      try { await db.execute('ALTER TABLE users ADD COLUMN require_pin_on_switch INTEGER DEFAULT 0;'); } catch {}
+      try { await db.execute('ALTER TABLE users ADD COLUMN roll_number TEXT;'); } catch {}
+
+      try { await db.execute('ALTER TABLE academic_semesters ADD COLUMN marksheet_ref TEXT;'); } catch {}
+
+      try { await db.execute('ALTER TABLE courses ADD COLUMN semester_number INTEGER DEFAULT 1;'); } catch {}
+      try { await db.execute('ALTER TABLE courses ADD COLUMN baseline_classes_held INTEGER DEFAULT 0;'); } catch {}
+      try { await db.execute('ALTER TABLE courses ADD COLUMN baseline_attended_classes INTEGER DEFAULT 0;'); } catch {}
+      try { await db.execute('ALTER TABLE courses ADD COLUMN syllabus_url TEXT;'); } catch {}
+      try { await db.execute('ALTER TABLE courses ADD COLUMN drive_folder_link TEXT;'); } catch {}
+      try { await db.execute('ALTER TABLE courses ADD COLUMN professor_email TEXT;'); } catch {}
+      try { await db.execute('ALTER TABLE courses ADD COLUMN cabin_room TEXT;'); } catch {}
       try { await db.execute('ALTER TABLE courses ADD COLUMN bonus_classes INTEGER DEFAULT 0;'); } catch {}
       try { await db.execute('ALTER TABLE courses ADD COLUMN bonus_percentage REAL DEFAULT 0;'); } catch {}
       try { await db.execute('ALTER TABLE courses ADD COLUMN bonus_reason TEXT;'); } catch {}
+
+      try { await db.execute('ALTER TABLE time_slots ADD COLUMN semester_number INTEGER DEFAULT 1;'); } catch {}
+      try { await db.execute("ALTER TABLE time_slots ADD COLUMN recurrence TEXT DEFAULT 'all';"); } catch {}
+      try { await db.execute('ALTER TABLE time_slots ADD COLUMN is_one_off INTEGER DEFAULT 0;'); } catch {}
+      try { await db.execute('ALTER TABLE time_slots ADD COLUMN specific_date TEXT;'); } catch {}
+      try { await db.execute('ALTER TABLE time_slots ADD COLUMN batch TEXT;'); } catch {}
+      try { await db.execute('ALTER TABLE time_slots ADD COLUMN duration_multiplier INTEGER DEFAULT 1;'); } catch {}
+
+      try { await db.execute('ALTER TABLE exams ADD COLUMN seat_number TEXT;'); } catch {}
       try { await db.execute('ALTER TABLE exams ADD COLUMN allowed_materials TEXT;'); } catch {}
+      try { await db.execute("ALTER TABLE exams ADD COLUMN session TEXT DEFAULT 'morning';"); } catch {}
+      try { await db.execute('ALTER TABLE exams ADD COLUMN is_result_awaiting INTEGER DEFAULT 0;'); } catch {}
+
+      try { await db.execute('ALTER TABLE tasks ADD COLUMN semester_number INTEGER DEFAULT 1;'); } catch {}
+      try { await db.execute('ALTER TABLE tasks ADD COLUMN submission_url TEXT;'); } catch {}
       try { await db.execute('ALTER TABLE tasks ADD COLUMN ca_component_id TEXT;'); } catch {}
       try { await db.execute('ALTER TABLE tasks ADD COLUMN score_obtained REAL;'); } catch {}
       try { await db.execute('ALTER TABLE tasks ADD COLUMN max_score REAL;'); } catch {}
+
+      try { await db.execute('ALTER TABLE attendance_records ADD COLUMN semester_number INTEGER DEFAULT 1;'); } catch {}
+      try { await db.execute('ALTER TABLE attendance_records ADD COLUMN document_ref TEXT;'); } catch {}
+      try { await db.execute('ALTER TABLE attendance_records ADD COLUMN periods_count INTEGER DEFAULT 1;'); } catch {}
+
+      try { await db.execute('ALTER TABLE academic_holidays ADD COLUMN is_off_day INTEGER DEFAULT 1;'); } catch {}
+      try { await db.execute('ALTER TABLE academic_holidays ADD COLUMN semester_number INTEGER DEFAULT 1;'); } catch {}
+
+      try { await db.execute("ALTER TABLE schedule_overrides ADD COLUMN override_type TEXT DEFAULT 'day_swap';"); } catch {}
+      try { await db.execute('ALTER TABLE schedule_overrides ADD COLUMN semester_number INTEGER DEFAULT 1;'); } catch {}
+
       try { await db.execute("ALTER TABLE course_assessment_schemes ADD COLUMN ca_weight_mode TEXT DEFAULT 'equal';"); } catch {}
       try { await db.execute("ALTER TABLE course_assessment_schemes ADD COLUMN mtt_weight_mode TEXT DEFAULT 'equal';"); } catch {}
       try { await db.execute("ALTER TABLE course_assessment_schemes ADD COLUMN ett_weight_mode TEXT DEFAULT 'equal';"); } catch {}
+      try { await db.execute('ALTER TABLE course_assessment_schemes ADD COLUMN has_separate_theory_practical_mtt INTEGER DEFAULT 0;'); } catch {}
+      try { await db.execute('ALTER TABLE course_assessment_schemes ADD COLUMN has_separate_theory_practical_ett INTEGER DEFAULT 0;'); } catch {}
+      try { await db.execute('ALTER TABLE course_assessment_schemes ADD COLUMN semester_number INTEGER DEFAULT 1;'); } catch {}
+
+      try { await db.execute('ALTER TABLE assessment_items ADD COLUMN exam_date TEXT;'); } catch {}
+      try { await db.execute('ALTER TABLE assessment_items ADD COLUMN start_time TEXT;'); } catch {}
+      try { await db.execute('ALTER TABLE assessment_items ADD COLUMN end_time TEXT;'); } catch {}
+      try { await db.execute('ALTER TABLE assessment_items ADD COLUMN room_or_lab TEXT;'); } catch {}
+      try { await db.execute('ALTER TABLE assessment_items ADD COLUMN seat_number TEXT;'); } catch {}
+      try { await db.execute("ALTER TABLE assessment_items ADD COLUMN status TEXT DEFAULT 'upcoming';"); } catch {}
+      try { await db.execute('ALTER TABLE assessment_items ADD COLUMN semester_number INTEGER DEFAULT 1;'); } catch {}
 
       // 14. Local Snapshots Table
       await db.execute(`
@@ -429,47 +500,67 @@ export async function getNativeDb() {
 }
 
 /**
+ * Ensures native SQLite is initialized and throws a descriptive error if unavailable.
+ */
+async function requireNativeDb() {
+  const db = await getNativeDb();
+  if (!db) {
+    throw new Error(lastNativeDbError ? `Native SQLite unavailable: ${lastNativeDbError}` : 'Native SQLite unavailable');
+  }
+  return db;
+}
+
+function mapNativeUserRow(r: any): UserAccount {
+  return {
+    ...r,
+    email: r.email || undefined,
+    username: r.username || undefined,
+    pin: r.pin || undefined,
+    rollNumber: r.rollNumber || undefined,
+    hasPassword: Boolean(r.hasPassword),
+    collegeMinAttendance: Number(r.collegeMinAttendance || 75),
+    personalGoalAttendance: Number(r.personalGoalAttendance || 90),
+    targetAttendance: Number(r.collegeMinAttendance || 75),
+    targetCgpa: r.targetCgpa != null ? Number(r.targetCgpa) : undefined,
+    gradingScale: r.gradingScale || undefined,
+    requirePinOnSwitch: Boolean(r.pin),
+    storageMode: 'sqlite',
+  };
+}
+
+const USER_SELECT_COLUMNS = `
+  id, full_name as name, email, username, pin,
+  CASE WHEN password_hash IS NOT NULL AND password_hash != '' THEN 1 ELSE 0 END as hasPassword,
+  country, college_name as collegeName,
+  branch, degree_type as degreeType, semester, total_semesters as totalSemesters,
+  active_semester_number as activeSemesterNumber, admission_type as admissionType,
+  semester_start_date as semesterStartDate, classes_end_date as classesEndDate,
+  student_batch as studentBatch, excused_policy as excusedPolicy,
+  initial_attendance_pct as initialAttendancePct,
+  college_min_attendance as collegeMinAttendance,
+  personal_attendance_goal as personalGoalAttendance,
+  target_attendance_percentage as targetAttendance,
+  target_cgpa as targetCgpa,
+  grading_scale as gradingScale,
+  roll_number as rollNumber,
+  theme_preference as theme, avatar_color as avatarColor,
+  created_at as createdAt
+`;
+
+/**
  * Fetch all local users from native SQLite
  */
 export async function nativeGetUsers(): Promise<UserAccount[]> {
-  const db = await getNativeDb();
-  if (!db) return [];
+  if (!isNativeApp()) return [];
+  const db = await requireNativeDb();
 
-  try {
-    const rows = await db.select(`
-      SELECT id, full_name as name, email, username, pin,
-             CASE WHEN password_hash IS NOT NULL AND password_hash != '' THEN 1 ELSE 0 END as hasPassword,
-             country, college_name as collegeName,
-             branch, degree_type as degreeType, semester, total_semesters as totalSemesters,
-             active_semester_number as activeSemesterNumber, admission_type as admissionType,
-             semester_start_date as semesterStartDate, classes_end_date as classesEndDate,
-             student_batch as studentBatch, excused_policy as excusedPolicy,
-             initial_attendance_pct as initialAttendancePct,
-             college_min_attendance as collegeMinAttendance,
-             personal_attendance_goal as personalGoalAttendance,
-             target_attendance_percentage as targetAttendance,
-             theme_preference as theme, avatar_color as avatarColor,
-             created_at as createdAt
-      FROM users
-      ORDER BY created_at ASC
-    `);
+  const rows = await db.select(`
+    SELECT ${USER_SELECT_COLUMNS}
+    FROM users
+    ORDER BY created_at ASC
+  `);
 
-    return (rows as any[]).map((r) => ({
-      ...r,
-      email: r.email || undefined,
-      username: r.username || undefined,
-      pin: r.pin || undefined,
-      hasPassword: Boolean(r.hasPassword),
-      collegeMinAttendance: Number(r.collegeMinAttendance || 75),
-      personalGoalAttendance: Number(r.personalGoalAttendance || 90),
-      targetAttendance: Number(r.collegeMinAttendance || 75),
-      requirePinOnSwitch: Boolean(r.pin),
-      storageMode: 'sqlite',
-    }));
-  } catch (err) {
-    console.error('Error fetching users from native SQLite:', err);
-    return [];
-  }
+  return (rows as any[]).map(mapNativeUserRow);
 }
 
 /**
@@ -507,78 +598,89 @@ export async function nativeVerifyUserCredential(
  * Save / Upsert user into native SQLite
  */
 export async function nativeSaveUser(user: UserAccount): Promise<void> {
-  const db = await getNativeDb();
-  if (!db) throw new Error(lastNativeDbError ? `Native SQLite unavailable: ${lastNativeDbError}` : 'Native SQLite unavailable');
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
 
-  const minAtt = Number(user.collegeMinAttendance || 75);
-  const persGoal = Number(user.personalGoalAttendance || Math.max(85, minAtt));
-  const activeSem = user.activeSemesterNumber || parseInt(String(user.semester).replace(/\D/g, ''), 10) || 1;
+    const minAtt = Number(user.collegeMinAttendance || 75);
+    const persGoal = Number(user.personalGoalAttendance || Math.max(85, minAtt));
+    const activeSem = user.activeSemesterNumber || parseInt(String(user.semester).replace(/\D/g, ''), 10) || 1;
 
-  await db.execute(`
-    INSERT INTO users (
-      id, full_name, email, username, password_hash, pin, country, college_name, branch, degree_type,
-      semester, total_semesters, active_semester_number, admission_type,
-      semester_start_date, classes_end_date, student_batch, excused_policy,
-      initial_attendance_pct, college_min_attendance, personal_attendance_goal,
-      target_attendance_percentage, theme_preference, avatar_color
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
-    ON CONFLICT(id) DO UPDATE SET
-      full_name = excluded.full_name,
-      username = COALESCE(excluded.username, users.username),
-      password_hash = COALESCE(excluded.password_hash, users.password_hash),
-      pin = COALESCE(excluded.pin, users.pin),
-      country = excluded.country,
-      college_name = excluded.college_name,
-      branch = excluded.branch,
-      degree_type = excluded.degree_type,
-      semester = excluded.semester,
-      total_semesters = excluded.total_semesters,
-      active_semester_number = excluded.active_semester_number,
-      admission_type = excluded.admission_type,
-      semester_start_date = excluded.semester_start_date,
-      classes_end_date = excluded.classes_end_date,
-      student_batch = excluded.student_batch,
-      excused_policy = excluded.excused_policy,
-      initial_attendance_pct = excluded.initial_attendance_pct,
-      college_min_attendance = excluded.college_min_attendance,
-      personal_attendance_goal = excluded.personal_attendance_goal,
-      target_attendance_percentage = excluded.target_attendance_percentage,
-      theme_preference = excluded.theme_preference,
-      avatar_color = COALESCE(excluded.avatar_color, users.avatar_color);
-  `, [
-    user.id,
-    user.name,
-    user.email ? user.email.toLowerCase().trim() : null,
-    user.username ? user.username.trim() : null,
-    user.passwordHash || null,
-    user.pin || null,
-    user.country || 'India',
-    user.collegeName || 'University',
-    user.branch || 'Engineering',
-    user.degreeType || 'B.Tech / B.E.',
-    user.semester || `Semester ${activeSem}`,
-    user.totalSemesters || 8,
-    activeSem,
-    user.admissionType || 'fresh',
-    user.semesterStartDate || null,
-    user.classesEndDate || null,
-    user.studentBatch || null,
-    user.excusedPolicy || 'exemption',
-    user.initialAttendancePct != null ? Number(user.initialAttendancePct) : null,
-    minAtt,
-    persGoal,
-    minAtt,
-    user.theme || 'dark-slate',
-    user.avatarColor || null,
-  ]);
+    await db.execute(`
+      INSERT INTO users (
+        id, full_name, email, username, password_hash, pin, country, college_name, branch, degree_type,
+        semester, total_semesters, active_semester_number, admission_type,
+        semester_start_date, classes_end_date, student_batch, excused_policy,
+        initial_attendance_pct, college_min_attendance, personal_attendance_goal,
+        target_attendance_percentage, target_cgpa, grading_scale,
+        theme_preference, avatar_color, roll_number
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)
+      ON CONFLICT(id) DO UPDATE SET
+        full_name = excluded.full_name,
+        username = COALESCE(excluded.username, users.username),
+        password_hash = COALESCE(excluded.password_hash, users.password_hash),
+        pin = COALESCE(excluded.pin, users.pin),
+        country = excluded.country,
+        college_name = excluded.college_name,
+        branch = excluded.branch,
+        degree_type = excluded.degree_type,
+        semester = excluded.semester,
+        total_semesters = excluded.total_semesters,
+        active_semester_number = excluded.active_semester_number,
+        admission_type = excluded.admission_type,
+        semester_start_date = excluded.semester_start_date,
+        classes_end_date = excluded.classes_end_date,
+        student_batch = excluded.student_batch,
+        excused_policy = excluded.excused_policy,
+        initial_attendance_pct = excluded.initial_attendance_pct,
+        college_min_attendance = excluded.college_min_attendance,
+        personal_attendance_goal = excluded.personal_attendance_goal,
+        target_attendance_percentage = excluded.target_attendance_percentage,
+        target_cgpa = COALESCE(excluded.target_cgpa, users.target_cgpa),
+        grading_scale = COALESCE(excluded.grading_scale, users.grading_scale),
+        theme_preference = excluded.theme_preference,
+        avatar_color = COALESCE(excluded.avatar_color, users.avatar_color),
+        roll_number = COALESCE(excluded.roll_number, users.roll_number);
+    `, [
+      user.id,
+      user.name,
+      user.email ? user.email.toLowerCase().trim() : null,
+      user.username ? user.username.trim() : null,
+      user.passwordHash || null,
+      user.pin || null,
+      user.country || 'India',
+      user.collegeName || 'University',
+      user.branch || 'Engineering',
+      user.degreeType || 'B.Tech / B.E.',
+      user.semester || `Semester ${activeSem}`,
+      user.totalSemesters || 8,
+      activeSem,
+      user.admissionType || 'fresh',
+      user.semesterStartDate || null,
+      user.classesEndDate || null,
+      user.studentBatch || null,
+      user.excusedPolicy || 'exemption',
+      user.initialAttendancePct != null ? Number(user.initialAttendancePct) : null,
+      minAtt,
+      persGoal,
+      minAtt,
+      user.targetCgpa != null ? Number(user.targetCgpa) : 8.5,
+      user.gradingScale || '10-point',
+      user.theme || 'dark-slate',
+      user.avatarColor || null,
+      user.rollNumber || null,
+    ]);
+  });
 }
 
 /**
  * Fetch full student dataset for a specific user from native SQLite
  */
 export async function nativeFetchStudentData(userId: string): Promise<StudentData> {
-  const db = await getNativeDb();
-  if (!db) throw new Error(lastNativeDbError ? `Native SQLite unavailable: ${lastNativeDbError}` : 'Native SQLite unavailable');
+  const db = await requireNativeDb();
+  return fetchStudentDataCore(db, userId);
+}
+
+async function fetchStudentDataCore(db: any, userId: string): Promise<StudentData> {
 
   // 1. Courses
   const coursesRaw = await db.select(`
@@ -600,7 +702,7 @@ export async function nativeFetchStudentData(userId: string): Promise<StudentDat
 
   // 2. Time Slots
   const slotsRaw = await db.select(`
-    SELECT id, course_id as courseId, day_of_week as day,
+    SELECT id, user_id as userId, course_id as courseId, day_of_week as day,
            start_time as startTime, end_time as endTime, room,
            slot_type as type, notes, meeting_link as meetingLink,
            COALESCE(recurrence, 'all') as recurrence,
@@ -614,7 +716,7 @@ export async function nativeFetchStudentData(userId: string): Promise<StudentDat
 
   // 3. Tasks & Subtasks
   const tasksRaw = await db.select(`
-    SELECT id, course_id as courseId, title, description,
+    SELECT id, user_id as userId, course_id as courseId, title, description,
            due_date as dueDate, due_time as dueTime, priority, status,
            category, submission_url as submissionUrl,
            ca_component_id as caComponentId, score_obtained as scoreObtained, max_score as maxScore,
@@ -646,7 +748,7 @@ export async function nativeFetchStudentData(userId: string): Promise<StudentDat
 
   // 4. Attendance Records
   const attendanceRecords = await db.select(`
-    SELECT id, course_id as courseId, log_date as date, status, note, document_ref as documentRef,
+    SELECT id, user_id as userId, course_id as courseId, log_date as date, status, note, document_ref as documentRef,
            time_slot_id as slotId,
            COALESCE(periods_count, 1) as periodsCount,
            COALESCE(semester_number, 1) as semesterNumber
@@ -797,12 +899,15 @@ export async function nativeFetchStudentData(userId: string): Promise<StudentDat
     attendancePolicy = { ...restPolicy, customGradeBoundaries };
   }
 
-  // Fetch active semester number from user profile
-  const userRows = await db.select('SELECT active_semester_number, theme_preference FROM users WHERE id = $1', [userId]);
-  const activeSem = (userRows as any[])[0]?.active_semester_number || 1;
-  const userTheme = (userRows as any[])[0]?.theme_preference || 'dark-slate';
+  // Fetch active semester number, theme, and profile snapshot from user profile
+  const userRows = await db.select(`SELECT ${USER_SELECT_COLUMNS} FROM users WHERE id = $1`, [userId]);
+  const userRow = (userRows as any[])[0];
+  const profile = userRow ? mapNativeUserRow(userRow) : undefined;
+  const activeSem = userRow?.activeSemesterNumber || 1;
+  const userTheme = userRow?.theme || 'dark-slate';
 
   return {
+    profile,
     courses: (coursesRaw as any[]).map((c) => ({
       ...c,
       attendanceGoal: c.attendanceGoal != null ? Number(c.attendanceGoal) : undefined,
@@ -830,35 +935,49 @@ export async function nativeFetchStudentData(userId: string): Promise<StudentDat
 }
 
 /**
- * Delete a user profile and all isolated data cascade
+ * Delete a user profile and all isolated data explicitly (safe regardless of pooled PRAGMA foreign_keys state)
  */
 export async function nativeDeleteUser(userId: string): Promise<void> {
-  const db = await getNativeDb();
-  if (!db) return;
-  await db.execute('DELETE FROM users WHERE id = $1', [userId]);
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
+    await db.execute('DELETE FROM local_snapshots WHERE user_id = $1', [userId]);
+    await db.execute('DELETE FROM assessment_items WHERE user_id = $1', [userId]);
+    await db.execute('DELETE FROM course_assessment_schemes WHERE user_id = $1', [userId]);
+    await db.execute('DELETE FROM user_attendance_policies WHERE user_id = $1', [userId]);
+    await db.execute('DELETE FROM attendance_records WHERE user_id = $1', [userId]);
+    await db.execute('DELETE FROM subtasks WHERE task_id IN (SELECT id FROM tasks WHERE user_id = $1)', [userId]);
+    await db.execute('DELETE FROM tasks WHERE user_id = $1', [userId]);
+    await db.execute('DELETE FROM time_slots WHERE user_id = $1', [userId]);
+    await db.execute('DELETE FROM exams WHERE user_id = $1', [userId]);
+    await db.execute('DELETE FROM academic_holidays WHERE user_id = $1', [userId]);
+    await db.execute('DELETE FROM schedule_overrides WHERE user_id = $1', [userId]);
+    await db.execute('DELETE FROM academic_semesters WHERE user_id = $1', [userId]);
+    await db.execute('DELETE FROM courses WHERE user_id = $1', [userId]);
+    await db.execute('DELETE FROM users WHERE id = $1', [userId]);
+  });
 }
 
 /**
  * Course Operations
  */
 export async function nativeAddCourse(course: Omit<Course, 'id' | 'totalClasses' | 'attendedClasses'>): Promise<Course> {
-  const db = await getNativeDb();
-  const id = `c_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-  const userId = course.userId!;
-  const semNum = course.semesterNumber || 1;
-  const newCourse: Course = {
-    ...course,
-    id,
-    semesterNumber: semNum,
-    totalClasses: 0,
-    attendedClasses: 0,
-    baselineClassesHeld: course.baselineClassesHeld || 0,
-    baselineAttendedClasses: course.baselineAttendedClasses || 0,
-    bonusClasses: course.bonusClasses || 0,
-    bonusPercentage: course.bonusPercentage || 0,
-    bonusReason: course.bonusReason,
-  };
-  if (db) {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
+    const id = `c_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+    const userId = course.userId!;
+    const semNum = course.semesterNumber || 1;
+    const newCourse: Course = {
+      ...course,
+      id,
+      semesterNumber: semNum,
+      totalClasses: 0,
+      attendedClasses: 0,
+      baselineClassesHeld: course.baselineClassesHeld || 0,
+      baselineAttendedClasses: course.baselineAttendedClasses || 0,
+      bonusClasses: course.bonusClasses || 0,
+      bonusPercentage: course.bonusPercentage || 0,
+      bonusReason: course.bonusReason,
+    };
     await db.execute(`
       INSERT INTO courses (
         id, user_id, code, name, professor, default_room, color_hex, credits,
@@ -875,13 +994,13 @@ export async function nativeAddCourse(course: Omit<Course, 'id' | 'totalClasses'
       course.professorEmail || null, course.cabinRoom || null, semNum,
       course.bonusClasses || 0, course.bonusPercentage || 0, course.bonusReason || null
     ]);
-  }
-  return newCourse;
+    return newCourse;
+  });
 }
 
 export async function nativeUpdateCourse(course: Course): Promise<Course> {
-  const db = await getNativeDb();
-  if (db) {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
     await db.execute(`
       UPDATE courses SET
         code = $1, name = $2, professor = $3, default_room = $4, color_hex = $5,
@@ -902,48 +1021,58 @@ export async function nativeUpdateCourse(course: Course): Promise<Course> {
       course.bonusClasses || 0, course.bonusPercentage || 0, course.bonusReason || null,
       course.id
     ]);
-  }
-  return course;
+    return course;
+  });
 }
 
 export async function nativeDeleteCourse(courseId: string): Promise<void> {
-  const db = await getNativeDb();
-  if (db) {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
+    await db.execute('DELETE FROM assessment_items WHERE course_id = $1', [courseId]);
+    await db.execute('DELETE FROM course_assessment_schemes WHERE course_id = $1', [courseId]);
+    await db.execute('DELETE FROM attendance_records WHERE course_id = $1', [courseId]);
+    await db.execute('DELETE FROM time_slots WHERE course_id = $1', [courseId]);
+    await db.execute('DELETE FROM exams WHERE course_id = $1', [courseId]);
+    await db.execute('UPDATE tasks SET course_id = NULL WHERE course_id = $1', [courseId]);
     await db.execute('DELETE FROM courses WHERE id = $1', [courseId]);
-  }
+  });
 }
 
 /**
  * Time Slot Operations
  */
-export async function nativeAddTimeSlot(slot: Omit<TimeSlot, 'id'>): Promise<TimeSlot> {
-  const db = await getNativeDb();
+async function addTimeSlotCore(db: any, slot: Omit<TimeSlot, 'id'>): Promise<TimeSlot> {
   const id = `s_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
   const newSlot: TimeSlot = {
     ...slot,
     id,
     semesterNumber: slot.semesterNumber || 1,
   };
-  if (db) {
-    await db.execute(`
-      INSERT INTO time_slots (
-        id, user_id, course_id, day_of_week, start_time, end_time, room,
-        slot_type, notes, meeting_link, recurrence, is_one_off, specific_date,
-        batch, duration_multiplier, semester_number
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-    `, [
-      id, slot.userId, slot.courseId, slot.day, slot.startTime, slot.endTime,
-      slot.room || null, slot.type || 'Lecture', slot.notes || null, slot.meetingLink || null,
-      slot.recurrence || 'all', slot.isOneOff ? 1 : 0, slot.specificDate || null,
-      slot.batch || null, slot.durationMultiplier || 1, slot.semesterNumber || 1
-    ]);
-  }
+  await db.execute(`
+    INSERT INTO time_slots (
+      id, user_id, course_id, day_of_week, start_time, end_time, room,
+      slot_type, notes, meeting_link, recurrence, is_one_off, specific_date,
+      batch, duration_multiplier, semester_number
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+  `, [
+    id, slot.userId, slot.courseId, slot.day, slot.startTime, slot.endTime,
+    slot.room || null, slot.type || 'Lecture', slot.notes || null, slot.meetingLink || null,
+    slot.recurrence || 'all', slot.isOneOff ? 1 : 0, slot.specificDate || null,
+    slot.batch || null, slot.durationMultiplier || 1, slot.semesterNumber || 1
+  ]);
   return newSlot;
 }
 
+export async function nativeAddTimeSlot(slot: Omit<TimeSlot, 'id'>): Promise<TimeSlot> {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
+    return addTimeSlotCore(db, slot);
+  });
+}
+
 export async function nativeUpdateTimeSlot(slot: TimeSlot): Promise<TimeSlot> {
-  const db = await getNativeDb();
-  if (db) {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
     await db.execute(`
       UPDATE time_slots SET
         course_id = $1, day_of_week = $2, start_time = $3, end_time = $4, room = $5,
@@ -957,22 +1086,21 @@ export async function nativeUpdateTimeSlot(slot: TimeSlot): Promise<TimeSlot> {
       slot.batch || null, slot.durationMultiplier || 1, slot.semesterNumber || 1,
       slot.id
     ]);
-  }
-  return slot;
+    return slot;
+  });
 }
 
 export async function nativeDeleteTimeSlot(slotId: string): Promise<void> {
-  const db = await getNativeDb();
-  if (db) {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
     await db.execute('DELETE FROM time_slots WHERE id = $1', [slotId]);
-  }
+  });
 }
 
 /**
  * Task Operations
  */
-export async function nativeAddTask(task: Omit<Task, 'id' | 'createdAt'>): Promise<Task> {
-  const db = await getNativeDb();
+async function addTaskCore(db: any, task: Omit<Task, 'id' | 'createdAt'>): Promise<Task> {
   const id = `t_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
   const now = new Date().toISOString();
   const newTask: Task = {
@@ -981,38 +1109,43 @@ export async function nativeAddTask(task: Omit<Task, 'id' | 'createdAt'>): Promi
     createdAt: now,
     semesterNumber: task.semesterNumber || 1,
   };
-  if (db) {
-    await db.execute(`
-      INSERT INTO tasks (
-        id, user_id, course_id, title, description, due_date, due_time,
-        priority, status, category, submission_url, ca_component_id, score_obtained, max_score, semester_number, created_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-    `, [
-      id, task.userId, task.courseId || null, task.title, task.description || null,
-      task.dueDate, task.dueTime || '23:59', task.priority || 'medium',
-      task.status || 'todo', task.category || 'assignment',
-      task.submissionUrl || null, task.caComponentId || null,
-      task.scoreObtained !== undefined ? Number(task.scoreObtained) : null,
-      task.maxScore !== undefined ? Number(task.maxScore) : null,
-      task.semesterNumber || 1, now
-    ]);
+  await db.execute(`
+    INSERT INTO tasks (
+      id, user_id, course_id, title, description, due_date, due_time,
+      priority, status, category, submission_url, ca_component_id, score_obtained, max_score, semester_number, created_at
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+  `, [
+    id, task.userId, task.courseId || null, task.title, task.description || null,
+    task.dueDate, task.dueTime || '23:59', task.priority || 'medium',
+    task.status || 'todo', task.category || 'assignment',
+    task.submissionUrl || null, task.caComponentId || null,
+    task.scoreObtained !== undefined ? Number(task.scoreObtained) : null,
+    task.maxScore !== undefined ? Number(task.maxScore) : null,
+    task.semesterNumber || 1, now
+  ]);
 
-    if (task.subtasks && task.subtasks.length > 0) {
-      for (let i = 0; i < task.subtasks.length; i++) {
-        const st = task.subtasks[i];
-        await db.execute(`
-          INSERT INTO subtasks (id, task_id, title, is_completed, sort_order)
-          VALUES ($1, $2, $3, $4, $5)
-        `, [st.id || `st_${Date.now()}_${i}`, id, st.title, st.completed ? 1 : 0, i]);
-      }
+  if (task.subtasks && task.subtasks.length > 0) {
+    for (let i = 0; i < task.subtasks.length; i++) {
+      const st = task.subtasks[i];
+      await db.execute(`
+        INSERT INTO subtasks (id, task_id, title, is_completed, sort_order)
+        VALUES ($1, $2, $3, $4, $5)
+      `, [st.id || `st_${Date.now()}_${i}`, id, st.title, st.completed ? 1 : 0, i]);
     }
   }
   return newTask;
 }
 
+export async function nativeAddTask(task: Omit<Task, 'id' | 'createdAt'>): Promise<Task> {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
+    return addTaskCore(db, task);
+  });
+}
+
 export async function nativeUpdateTask(task: Task): Promise<Task> {
-  const db = await getNativeDb();
-  if (db) {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
     await db.execute(`
       UPDATE tasks SET
         course_id = $1, title = $2, description = $3, due_date = $4,
@@ -1039,15 +1172,16 @@ export async function nativeUpdateTask(task: Task): Promise<Task> {
         `, [st.id || `st_${Date.now()}_${i}`, task.id, st.title, st.completed ? 1 : 0, i]);
       }
     }
-  }
-  return task;
+    return task;
+  });
 }
 
 export async function nativeDeleteTask(taskId: string): Promise<void> {
-  const db = await getNativeDb();
-  if (db) {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
+    await db.execute('DELETE FROM subtasks WHERE task_id = $1', [taskId]);
     await db.execute('DELETE FROM tasks WHERE id = $1', [taskId]);
-  }
+  });
 }
 
 /**
@@ -1063,24 +1197,25 @@ export async function nativeLogAttendance(
   documentRef?: string,
   durationMultiplier: number = 1
 ): Promise<{ record: AttendanceRecord; updatedCourse: Course }> {
-  const db = await getNativeDb();
-  const id = `att_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-  const logDate = date || getLocalDateString();
-  const mult = Math.max(1, durationMultiplier);
-  const semNum = semesterNumber || 1;
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
+    const id = `att_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+    const logDate = date || getLocalDateString();
+    const mult = Math.max(1, durationMultiplier);
+    const semNum = semesterNumber || 1;
 
-  const record: AttendanceRecord = {
-    id,
-    courseId,
-    date: logDate,
-    status,
-    note,
-    documentRef,
-    periodsCount: mult,
-    semesterNumber: semNum,
-  };
+    const record: AttendanceRecord = {
+      id,
+      userId,
+      courseId,
+      date: logDate,
+      status,
+      note,
+      documentRef,
+      periodsCount: mult,
+      semesterNumber: semNum,
+    };
 
-  if (db) {
     const userRows = await db.select('SELECT excused_policy FROM users WHERE id = $1', [userId]);
     const isCreditExcused = (userRows as any[])[0]?.excused_policy === 'credit';
 
@@ -1136,19 +1271,17 @@ export async function nativeLogAttendance(
         `, [mult, isPresent ? mult : 0, courseId]);
       }
     }
-  }
 
-  let updatedCourse: Course = {
-    id: courseId,
-    userId,
-    code: 'CRS',
-    name: 'Course',
-    color: '#3b82f6',
-    totalClasses: mult,
-    attendedClasses: status === 'present' ? mult : 0,
-  };
+    let updatedCourse: Course = {
+      id: courseId,
+      userId,
+      code: 'CRS',
+      name: 'Course',
+      color: '#3b82f6',
+      totalClasses: mult,
+      attendedClasses: status === 'present' ? mult : 0,
+    };
 
-  if (db) {
     const courseRows = await db.select('SELECT * FROM courses WHERE id = $1', [courseId]);
     if ((courseRows as any[]).length > 0) {
       const cr = (courseRows as any[])[0];
@@ -1176,15 +1309,12 @@ export async function nativeLogAttendance(
         bonusReason: cr.bonus_reason || undefined,
       };
     }
-  }
 
-  return { record, updatedCourse };
+    return { record, updatedCourse };
+  });
 }
 
-export async function nativeDeleteAttendanceRecord(recordId: string): Promise<Course | undefined> {
-  const db = await getNativeDb();
-  if (!db) return undefined;
-
+async function deleteAttendanceRecordCore(db: any, recordId: string): Promise<Course | undefined> {
   const rows = await db.select('SELECT user_id, course_id, status, periods_count FROM attendance_records WHERE id = $1', [recordId]);
   let targetCourseId: string | undefined;
 
@@ -1241,94 +1371,122 @@ export async function nativeDeleteAttendanceRecord(recordId: string): Promise<Co
   return undefined;
 }
 
+export async function nativeDeleteAttendanceRecord(recordId: string): Promise<Course | undefined> {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
+    return deleteAttendanceRecordCore(db, recordId);
+  });
+}
+
 export async function nativeUndoAttendance(
   userId: string,
   courseId: string
 ): Promise<{ deletedRecordId: string | null; updatedCourse: Course }> {
-  const db = await getNativeDb();
-  if (!db) {
-    throw new Error(lastNativeDbError ? `Native SQLite unavailable: ${lastNativeDbError}` : 'Native SQLite unavailable');
-  }
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
 
-  const latestRows = await db.select(`
-    SELECT id FROM attendance_records
-    WHERE user_id = $1 AND course_id = $2
-    ORDER BY log_date DESC, created_at DESC LIMIT 1
-  `, [userId, courseId]);
+    const latestRows = await db.select(`
+      SELECT id FROM attendance_records
+      WHERE user_id = $1 AND course_id = $2
+      ORDER BY log_date DESC, created_at DESC LIMIT 1
+    `, [userId, courseId]);
 
-  let deletedRecordId: string | null = null;
-  let updatedCourse: Course | undefined;
+    let deletedRecordId: string | null = null;
+    let updatedCourse: Course | undefined;
 
-  if ((latestRows as any[]).length > 0) {
-    deletedRecordId = (latestRows as any[])[0].id;
-    updatedCourse = await nativeDeleteAttendanceRecord(deletedRecordId!);
-  }
-
-  if (!updatedCourse) {
-    const courseRows = await db.select('SELECT * FROM courses WHERE id = $1', [courseId]);
-    if ((courseRows as any[]).length > 0) {
-      const cr = (courseRows as any[])[0];
-      updatedCourse = {
-        id: cr.id,
-        userId: cr.user_id,
-        code: cr.code,
-        name: cr.name,
-        color: cr.color_hex || '#3b82f6',
-        totalClasses: cr.total_classes_held || 0,
-        attendedClasses: cr.attended_classes || 0,
-      };
-    } else {
-      updatedCourse = {
-        id: courseId,
-        code: 'COURSE',
-        name: 'Course',
-        color: '#3b82f6',
-        totalClasses: 0,
-        attendedClasses: 0,
-      };
+    if ((latestRows as any[]).length > 0) {
+      deletedRecordId = (latestRows as any[])[0].id;
+      updatedCourse = await deleteAttendanceRecordCore(db, deletedRecordId!);
     }
-  }
 
-  return { deletedRecordId, updatedCourse };
+    if (!updatedCourse) {
+      const courseRows = await db.select('SELECT * FROM courses WHERE id = $1', [courseId]);
+      if ((courseRows as any[]).length > 0) {
+        const cr = (courseRows as any[])[0];
+        updatedCourse = {
+          id: cr.id,
+          userId: cr.user_id,
+          code: cr.code,
+          name: cr.name,
+          color: cr.color_hex || '#3b82f6',
+          totalClasses: cr.total_classes_held || 0,
+          attendedClasses: cr.attended_classes || 0,
+        };
+      } else {
+        updatedCourse = {
+          id: courseId,
+          code: 'COURSE',
+          name: 'Course',
+          color: '#3b82f6',
+          totalClasses: 0,
+          attendedClasses: 0,
+        };
+      }
+    }
+
+    return { deletedRecordId, updatedCourse };
+  });
 }
 
 /**
  * Exam Operations
  */
-export async function nativeAddExam(exam: Omit<Exam, 'id' | 'createdAt'>): Promise<Exam> {
-  const db = await getNativeDb();
-  const id = `ex_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+async function addExamCore(db: any, exam: Omit<Exam, 'id' | 'createdAt'> & { id?: string }): Promise<Exam> {
+  const id = exam.id && exam.id.length > 5 ? exam.id : `ex_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
   const now = new Date().toISOString();
   const newExam: Exam = {
     ...exam,
     id,
     createdAt: now,
   };
-  if (db) {
-    await db.execute(`
-      INSERT INTO exams (
-        id, user_id, course_id, title, exam_category, exam_type, exam_date,
-        start_time, end_time, room_or_lab, seat_number, allowed_materials, session, max_marks,
-        marks_obtained, is_result_awaiting, syllabus_units, semester_number,
-        notes, created_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
-    `, [
-      id, exam.userId, exam.courseId || null, exam.title, exam.examCategory,
-      exam.examType, exam.examDate, exam.startTime || null, exam.endTime || null,
-      exam.roomOrLab || null, exam.seatNumber || null,
-      exam.allowedMaterials ? JSON.stringify(exam.allowedMaterials) : null,
-      exam.session || 'morning',
-      exam.maxMarks ?? 100, exam.marksObtained ?? null, exam.isResultAwaiting ? 1 : 0,
-      exam.syllabusUnits ? JSON.stringify(exam.syllabusUnits) : null,
-      exam.semesterNumber || 1, exam.notes || null, now
-    ]);
-  }
+  await db.execute(`
+    INSERT INTO exams (
+      id, user_id, course_id, title, exam_category, exam_type, exam_date,
+      start_time, end_time, room_or_lab, seat_number, allowed_materials, session, max_marks,
+      marks_obtained, is_result_awaiting, syllabus_units, semester_number,
+      notes, created_at
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+    ON CONFLICT(id) DO UPDATE SET
+      course_id = excluded.course_id,
+      title = excluded.title,
+      exam_category = excluded.exam_category,
+      exam_type = excluded.exam_type,
+      exam_date = excluded.exam_date,
+      start_time = excluded.start_time,
+      end_time = excluded.end_time,
+      room_or_lab = excluded.room_or_lab,
+      seat_number = excluded.seat_number,
+      allowed_materials = COALESCE(excluded.allowed_materials, exams.allowed_materials),
+      session = excluded.session,
+      max_marks = excluded.max_marks,
+      marks_obtained = excluded.marks_obtained,
+      is_result_awaiting = excluded.is_result_awaiting,
+      syllabus_units = COALESCE(excluded.syllabus_units, exams.syllabus_units),
+      semester_number = excluded.semester_number,
+      notes = COALESCE(excluded.notes, exams.notes)
+  `, [
+    id, exam.userId, exam.courseId || null, exam.title, exam.examCategory,
+    exam.examType, exam.examDate || getLocalDateString(), exam.startTime || null, exam.endTime || null,
+    exam.roomOrLab || null, exam.seatNumber || null,
+    exam.allowedMaterials ? JSON.stringify(exam.allowedMaterials) : null,
+    exam.session || 'morning',
+    exam.maxMarks ?? 100, exam.marksObtained ?? null, exam.isResultAwaiting ? 1 : 0,
+    exam.syllabusUnits ? JSON.stringify(exam.syllabusUnits) : null,
+    exam.semesterNumber || 1, exam.notes || null, now
+  ]);
   return newExam;
 }
 
+export async function nativeAddExam(exam: Omit<Exam, 'id' | 'createdAt'> & { id?: string }): Promise<Exam> {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
+    return addExamCore(db, exam);
+  });
+}
+
 export async function nativeUpdateExam(exam: Exam): Promise<Exam> {
-  const db = await getNativeDb();
-  if (db) {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
     await db.execute(`
       UPDATE exams SET
         course_id = $1, title = $2, exam_category = $3, exam_type = $4,
@@ -1339,7 +1497,7 @@ export async function nativeUpdateExam(exam: Exam): Promise<Exam> {
       WHERE id = $18
     `, [
       exam.courseId || null, exam.title, exam.examCategory, exam.examType,
-      exam.examDate, exam.startTime || null, exam.endTime || null,
+      exam.examDate || getLocalDateString(), exam.startTime || null, exam.endTime || null,
       exam.roomOrLab || null, exam.seatNumber || null,
       exam.allowedMaterials ? JSON.stringify(exam.allowedMaterials) : null,
       exam.session || 'morning',
@@ -1347,22 +1505,21 @@ export async function nativeUpdateExam(exam: Exam): Promise<Exam> {
       exam.syllabusUnits ? JSON.stringify(exam.syllabusUnits) : null,
       exam.semesterNumber || 1, exam.notes || null, exam.id
     ]);
-  }
-  return exam;
+    return exam;
+  });
 }
 
 export async function nativeDeleteExam(examId: string): Promise<void> {
-  const db = await getNativeDb();
-  if (db) {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
     await db.execute('DELETE FROM exams WHERE id = $1', [examId]);
-  }
+  });
 }
 
 /**
  * Academic Holidays
  */
-export async function nativeAddHoliday(holiday: Omit<AcademicHoliday, 'id' | 'createdAt'>): Promise<AcademicHoliday> {
-  const db = await getNativeDb();
+async function addHolidayCore(db: any, holiday: Omit<AcademicHoliday, 'id' | 'createdAt'>): Promise<AcademicHoliday> {
   const id = `hol_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
   const now = new Date().toISOString();
   const newHoliday: AcademicHoliday = {
@@ -1370,33 +1527,37 @@ export async function nativeAddHoliday(holiday: Omit<AcademicHoliday, 'id' | 'cr
     id,
     createdAt: now,
   };
-  if (db) {
-    await db.execute(`
-      INSERT INTO academic_holidays (
-        id, user_id, title, start_date, end_date, is_off_day, notes,
-        semester_number, created_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-    `, [
-      id, holiday.userId, holiday.title, holiday.startDate, holiday.endDate,
-      holiday.isOffDay !== false ? 1 : 0, holiday.notes || null,
-      holiday.semesterNumber || 1, now
-    ]);
-  }
+  await db.execute(`
+    INSERT INTO academic_holidays (
+      id, user_id, title, start_date, end_date, is_off_day, notes,
+      semester_number, created_at
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+  `, [
+    id, holiday.userId, holiday.title, holiday.startDate, holiday.endDate,
+    holiday.isOffDay !== false ? 1 : 0, holiday.notes || null,
+    holiday.semesterNumber || 1, now
+  ]);
   return newHoliday;
 }
 
+export async function nativeAddHoliday(holiday: Omit<AcademicHoliday, 'id' | 'createdAt'>): Promise<AcademicHoliday> {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
+    return addHolidayCore(db, holiday);
+  });
+}
+
 export async function nativeDeleteHoliday(holidayId: string): Promise<void> {
-  const db = await getNativeDb();
-  if (db) {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
     await db.execute('DELETE FROM academic_holidays WHERE id = $1', [holidayId]);
-  }
+  });
 }
 
 /**
  * Schedule Overrides
  */
-export async function nativeAddScheduleOverride(override: Omit<ScheduleOverride, 'id' | 'createdAt'>): Promise<ScheduleOverride> {
-  const db = await getNativeDb();
+async function addScheduleOverrideCore(db: any, override: Omit<ScheduleOverride, 'id' | 'createdAt'>): Promise<ScheduleOverride> {
   const id = `ovr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
   const now = new Date().toISOString();
   const newOverride: ScheduleOverride = {
@@ -1404,141 +1565,154 @@ export async function nativeAddScheduleOverride(override: Omit<ScheduleOverride,
     id,
     createdAt: now,
   };
-  if (db) {
-    await db.execute(`
-      INSERT INTO schedule_overrides (
-        id, user_id, date, target_day_of_week, reason, created_at
-      ) VALUES ($1, $2, $3, $4, $5, $6)
-    `, [
-      id, override.userId, override.date, override.runDaySchedule,
-      override.reason || null, now
-    ]);
-  }
+  await db.execute(`
+    INSERT INTO schedule_overrides (
+      id, user_id, date, target_day_of_week, reason, created_at
+    ) VALUES ($1, $2, $3, $4, $5, $6)
+  `, [
+    id, override.userId, override.date, override.runDaySchedule,
+    override.reason || null, now
+  ]);
   return newOverride;
 }
 
+export async function nativeAddScheduleOverride(override: Omit<ScheduleOverride, 'id' | 'createdAt'>): Promise<ScheduleOverride> {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
+    return addScheduleOverrideCore(db, override);
+  });
+}
+
 export async function nativeDeleteScheduleOverride(overrideId: string): Promise<void> {
-  const db = await getNativeDb();
-  if (db) {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
     await db.execute('DELETE FROM schedule_overrides WHERE id = $1', [overrideId]);
-  }
+  });
 }
 
 /**
  * Profile & Settings
  */
 export async function nativeUpdateProfile(userId: string, updates: Partial<UserAccount>): Promise<UserAccount | null> {
-  const db = await getNativeDb();
-  if (!db) return null;
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
 
-  const fields: string[] = [];
-  const params: any[] = [];
-  let idx = 1;
+    const fields: string[] = [];
+    const params: any[] = [];
+    let idx = 1;
 
-  if (updates.name !== undefined) {
-    fields.push(`full_name = $${idx++}`);
-    params.push(updates.name);
-  }
-  if (updates.collegeName !== undefined) {
-    fields.push(`college_name = $${idx++}`);
-    params.push(updates.collegeName);
-  }
-  if (updates.branch !== undefined) {
-    fields.push(`branch = $${idx++}`);
-    params.push(updates.branch);
-  }
-  if (updates.semester !== undefined) {
-    fields.push(`semester = $${idx++}`);
-    params.push(updates.semester);
-  }
-  if (updates.activeSemesterNumber !== undefined) {
-    fields.push(`active_semester_number = $${idx++}`);
-    params.push(updates.activeSemesterNumber);
-  }
-  if ('semesterStartDate' in updates) {
-    fields.push(`semester_start_date = $${idx++}`);
-    params.push(updates.semesterStartDate ? updates.semesterStartDate : null);
-  }
-  if ('classesEndDate' in updates) {
-    fields.push(`classes_end_date = $${idx++}`);
-    params.push(updates.classesEndDate ? updates.classesEndDate : null);
-  }
-  if (updates.collegeMinAttendance !== undefined) {
-    fields.push(`college_min_attendance = $${idx++}`);
-    params.push(updates.collegeMinAttendance);
-  }
-  if (updates.personalGoalAttendance !== undefined) {
-    fields.push(`personal_attendance_goal = $${idx++}`);
-    params.push(updates.personalGoalAttendance);
-  }
-  if (updates.theme !== undefined) {
-    fields.push(`theme_preference = $${idx++}`);
-    params.push(updates.theme);
-  }
-  if ('pin' in updates) {
-    fields.push(`pin = $${idx++}`);
-    params.push(updates.pin ? updates.pin.trim() : null);
-  }
-  if ('username' in updates) {
-    fields.push(`username = $${idx++}`);
-    params.push(updates.username ? updates.username.trim() : null);
-  }
-  if (updates.avatarColor !== undefined) {
-    fields.push(`avatar_color = $${idx++}`);
-    params.push(updates.avatarColor);
-  }
-  if (updates.targetCgpa !== undefined) {
-    fields.push(`target_cgpa = $${idx++}`);
-    params.push(updates.targetCgpa);
-  }
-  if (updates.gradingScale !== undefined) {
-    fields.push(`grading_scale = $${idx++}`);
-    params.push(updates.gradingScale);
-  }
-  if (updates.excusedPolicy !== undefined) {
-    fields.push(`excused_policy = $${idx++}`);
-    params.push(updates.excusedPolicy);
-  }
-  if (updates.studentBatch !== undefined) {
-    fields.push(`student_batch = $${idx++}`);
-    params.push(updates.studentBatch);
-  }
+    if (updates.name !== undefined) {
+      fields.push(`full_name = $${idx++}`);
+      params.push(updates.name);
+    }
+    if (updates.collegeName !== undefined) {
+      fields.push(`college_name = $${idx++}`);
+      params.push(updates.collegeName);
+    }
+    if (updates.branch !== undefined) {
+      fields.push(`branch = $${idx++}`);
+      params.push(updates.branch);
+    }
+    if (updates.semester !== undefined) {
+      fields.push(`semester = $${idx++}`);
+      params.push(updates.semester);
+    }
+    if (updates.activeSemesterNumber !== undefined) {
+      fields.push(`active_semester_number = $${idx++}`);
+      params.push(updates.activeSemesterNumber);
+    }
+    if ('semesterStartDate' in updates) {
+      fields.push(`semester_start_date = $${idx++}`);
+      params.push(updates.semesterStartDate ? updates.semesterStartDate : null);
+    }
+    if ('classesEndDate' in updates) {
+      fields.push(`classes_end_date = $${idx++}`);
+      params.push(updates.classesEndDate ? updates.classesEndDate : null);
+    }
+    if (updates.collegeMinAttendance !== undefined) {
+      fields.push(`college_min_attendance = $${idx++}`);
+      params.push(updates.collegeMinAttendance);
+    }
+    if (updates.personalGoalAttendance !== undefined) {
+      fields.push(`personal_attendance_goal = $${idx++}`);
+      params.push(updates.personalGoalAttendance);
+    }
+    if (updates.theme !== undefined) {
+      fields.push(`theme_preference = $${idx++}`);
+      params.push(updates.theme);
+    }
+    if ('pin' in updates) {
+      fields.push(`pin = $${idx++}`);
+      params.push(updates.pin ? updates.pin.trim() : null);
+    }
+    if ('username' in updates) {
+      fields.push(`username = $${idx++}`);
+      params.push(updates.username ? updates.username.trim() : null);
+    }
+    if ('rollNumber' in updates) {
+      fields.push(`roll_number = $${idx++}`);
+      params.push(updates.rollNumber ? updates.rollNumber.trim() : null);
+    }
+    if (updates.avatarColor !== undefined) {
+      fields.push(`avatar_color = $${idx++}`);
+      params.push(updates.avatarColor);
+    }
+    if (updates.targetCgpa !== undefined) {
+      fields.push(`target_cgpa = $${idx++}`);
+      params.push(updates.targetCgpa);
+    }
+    if (updates.gradingScale !== undefined) {
+      fields.push(`grading_scale = $${idx++}`);
+      params.push(updates.gradingScale);
+    }
+    if (updates.excusedPolicy !== undefined) {
+      fields.push(`excused_policy = $${idx++}`);
+      params.push(updates.excusedPolicy);
+    }
+    if (updates.studentBatch !== undefined) {
+      fields.push(`student_batch = $${idx++}`);
+      params.push(updates.studentBatch);
+    }
 
-  if (fields.length > 0) {
-    params.push(userId);
-    await db.execute(`UPDATE users SET ${fields.join(', ')} WHERE id = $${idx}`, params);
-  }
+    if (fields.length > 0) {
+      params.push(userId);
+      await db.execute(`UPDATE users SET ${fields.join(', ')} WHERE id = $${idx}`, params);
+    }
 
-  const users = await nativeGetUsers();
-  return users.find((u) => u.id === userId) || null;
+    const rows = await db.select(`SELECT ${USER_SELECT_COLUMNS} FROM users WHERE id = $1`, [userId]);
+    return (rows as any[]).length > 0 ? mapNativeUserRow((rows as any[])[0]) : null;
+  });
 }
 
 /**
  * Wipe all course, slot, task, and attendance data for a user while preserving profile
  */
+async function wipeDataCore(db: any, userId: string): Promise<void> {
+  await db.execute('DELETE FROM assessment_items WHERE user_id = $1', [userId]);
+  await db.execute('DELETE FROM course_assessment_schemes WHERE user_id = $1', [userId]);
+  await db.execute('DELETE FROM time_slots WHERE user_id = $1', [userId]);
+  await db.execute('DELETE FROM attendance_records WHERE user_id = $1', [userId]);
+  await db.execute('DELETE FROM subtasks WHERE task_id IN (SELECT id FROM tasks WHERE user_id = $1)', [userId]);
+  await db.execute('DELETE FROM tasks WHERE user_id = $1', [userId]);
+  await db.execute('DELETE FROM courses WHERE user_id = $1', [userId]);
+  await db.execute('DELETE FROM exams WHERE user_id = $1', [userId]);
+  await db.execute('DELETE FROM academic_holidays WHERE user_id = $1', [userId]);
+  await db.execute('DELETE FROM schedule_overrides WHERE user_id = $1', [userId]);
+}
+
 export async function nativeWipeData(userId: string): Promise<void> {
-  const db = await getNativeDb();
-  if (db) {
-    await db.execute('DELETE FROM assessment_items WHERE user_id = $1', [userId]);
-    await db.execute('DELETE FROM course_assessment_schemes WHERE user_id = $1', [userId]);
-    await db.execute('DELETE FROM time_slots WHERE user_id = $1', [userId]);
-    await db.execute('DELETE FROM attendance_records WHERE user_id = $1', [userId]);
-    await db.execute('DELETE FROM tasks WHERE user_id = $1', [userId]);
-    await db.execute('DELETE FROM courses WHERE user_id = $1', [userId]);
-    await db.execute('DELETE FROM exams WHERE user_id = $1', [userId]);
-    await db.execute('DELETE FROM academic_holidays WHERE user_id = $1', [userId]);
-    await db.execute('DELETE FROM schedule_overrides WHERE user_id = $1', [userId]);
-  }
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
+    await wipeDataCore(db, userId);
+  });
 }
 
 /**
  * Backfill semesters
  */
-export async function nativeBackfillSemesters(userId: string, semesters: AcademicSemester[]): Promise<AcademicSemester[]> {
-  const db = await getNativeDb();
-  if (!db) return semesters;
+async function backfillSemestersCore(db: any, userId: string, semesters: AcademicSemester[]): Promise<AcademicSemester[]> {
   for (const s of semesters) {
-    const id = s.id || `sem_${Date.now()}_${s.semesterNumber}`;
+    const id = s.id || `sem_${Date.now()}_${s.semesterNumber}_${Math.random().toString(36).substring(2, 5)}`;
     await db.execute(`
       INSERT INTO academic_semesters (
         id, user_id, semester_number, title, status, start_date, end_date,
@@ -1561,6 +1735,13 @@ export async function nativeBackfillSemesters(userId: string, semesters: Academi
   return semesters;
 }
 
+export async function nativeBackfillSemesters(userId: string, semesters: AcademicSemester[]): Promise<AcademicSemester[]> {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
+    return backfillSemestersCore(db, userId, semesters);
+  });
+}
+
 /**
  * Promote to next semester
  */
@@ -1576,62 +1757,63 @@ export async function nativePromoteSemester(
     newClassesEndDate?: string;
   }
 ): Promise<{ success: boolean; activeSemesterNumber: number }> {
-  const db = await getNativeDb();
-  if (!db) return { success: false, activeSemesterNumber: nextSemNumber };
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
 
-  const currentSemNumber = nextSemNumber - 1;
-  const semId = `sem_${Date.now()}_${currentSemNumber}`;
+    const currentSemNumber = nextSemNumber - 1;
+    const semId = `sem_${Date.now()}_${currentSemNumber}`;
 
-  // Archive previous semester if requested
-  if (options.archiveCurrent) {
+    // Archive previous semester if requested
+    if (options.archiveCurrent) {
+      await db.execute(`
+        INSERT INTO academic_semesters (
+          id, user_id, semester_number, title, status,
+          final_attendance_pct, credits_earned, sgpa
+        ) VALUES ($1, $2, $3, $4, 'archived', $5, $6, $7)
+        ON CONFLICT(user_id, semester_number) DO UPDATE SET
+          status = 'archived',
+          final_attendance_pct = excluded.final_attendance_pct,
+          credits_earned = excluded.credits_earned,
+          sgpa = excluded.sgpa
+      `, [
+        semId, userId, currentSemNumber, `Semester ${currentSemNumber}`,
+        options.finalAttendancePct ?? null, options.creditsEarned ?? 0, options.sgpa ?? null
+      ]);
+    }
+
+    // Insert new active semester
+    const newSemId = `sem_${Date.now()}_${nextSemNumber}`;
     await db.execute(`
       INSERT INTO academic_semesters (
-        id, user_id, semester_number, title, status,
-        final_attendance_pct, credits_earned, sgpa
-      ) VALUES ($1, $2, $3, $4, 'archived', $5, $6, $7)
+        id, user_id, semester_number, title, status, start_date, end_date
+      ) VALUES ($1, $2, $3, $4, 'active', $5, $6)
       ON CONFLICT(user_id, semester_number) DO UPDATE SET
-        status = 'archived',
-        final_attendance_pct = excluded.final_attendance_pct,
-        credits_earned = excluded.credits_earned,
-        sgpa = excluded.sgpa
+        status = 'active',
+        start_date = excluded.start_date,
+        end_date = excluded.end_date
     `, [
-      semId, userId, currentSemNumber, `Semester ${currentSemNumber}`,
-      options.finalAttendancePct ?? null, options.creditsEarned ?? 0, options.sgpa ?? null
+      newSemId, userId, nextSemNumber, `Semester ${nextSemNumber}`,
+      options.newSemesterStartDate || null, options.newClassesEndDate || null
     ]);
-  }
 
-  // Insert new active semester
-  const newSemId = `sem_${Date.now()}_${nextSemNumber}`;
-  await db.execute(`
-    INSERT INTO academic_semesters (
-      id, user_id, semester_number, title, status, start_date, end_date
-    ) VALUES ($1, $2, $3, $4, 'active', $5, $6)
-    ON CONFLICT(user_id, semester_number) DO UPDATE SET
-      status = 'active',
-      start_date = excluded.start_date,
-      end_date = excluded.end_date
-  `, [
-    newSemId, userId, nextSemNumber, `Semester ${nextSemNumber}`,
-    options.newSemesterStartDate || null, options.newClassesEndDate || null
-  ]);
+    // Update active semester number on user profile
+    await db.execute(`
+      UPDATE users SET
+        active_semester_number = $1,
+        semester = $2,
+        semester_start_date = $3,
+        classes_end_date = $4
+      WHERE id = $5
+    `, [
+      nextSemNumber,
+      `Semester ${nextSemNumber}`,
+      options.newSemesterStartDate || null,
+      options.newClassesEndDate || null,
+      userId
+    ]);
 
-  // Update active semester number on user profile
-  await db.execute(`
-    UPDATE users SET
-      active_semester_number = $1,
-      semester = $2,
-      semester_start_date = $3,
-      classes_end_date = $4
-    WHERE id = $5
-  `, [
-    nextSemNumber,
-    `Semester ${nextSemNumber}`,
-    options.newSemesterStartDate || null,
-    options.newClassesEndDate || null,
-    userId
-  ]);
-
-  return { success: true, activeSemesterNumber: nextSemNumber };
+    return { success: true, activeSemesterNumber: nextSemNumber };
+  });
 }
 
 /**
@@ -1642,160 +1824,172 @@ export async function nativeApplyMidSemCatchup(
   catchup: MidSemCatchupData,
   applyToExistingCourses: boolean = false
 ): Promise<void> {
-  const db = await getNativeDb();
-  if (!db) return;
-
-  if (catchup.attendancePct != null) {
-    await db.execute('UPDATE users SET initial_attendance_pct = $1 WHERE id = $2', [catchup.attendancePct, userId]);
-    if (applyToExistingCourses) {
-      const userRows = await db.select('SELECT active_semester_number FROM users WHERE id = $1', [userId]);
-      const activeSem = (userRows as any[])[0]?.active_semester_number || 1;
-      const existingCourses = await db.select(
-        'SELECT id, baseline_classes_held FROM courses WHERE user_id = $1 AND COALESCE(semester_number, 1) = $2',
-        [userId, activeSem]
-      );
-      for (const c of existingCourses as any[]) {
-        if (Number(c.baseline_classes_held) > 0) continue; // Preserve custom per-course ERP baselines
-        const held = 30;
-        const attended = Math.round(held * (catchup.attendancePct / 100));
-        await db.execute(
-          'UPDATE courses SET baseline_classes_held = $1, baseline_attended_classes = $2 WHERE id = $3',
-          [held, attended, c.id]
-        );
-      }
-    }
-  }
-
-  if (catchup.completedTasks?.length) {
-    for (const t of catchup.completedTasks) {
-      await nativeAddTask({
-        userId,
-        courseId: t.courseId,
-        title: t.title,
-        dueDate: t.dueDate || new Date().toISOString().split('T')[0],
-        dueTime: '23:59',
-        priority: 'medium',
-        status: 'completed',
-        category: 'assignment',
-      });
-    }
-  }
-
-  if (catchup.pendingTasks?.length) {
-    for (const t of catchup.pendingTasks) {
-      await nativeAddTask({
-        userId,
-        courseId: t.courseId,
-        title: t.title,
-        dueDate: t.dueDate || new Date().toISOString().split('T')[0],
-        dueTime: '23:59',
-        priority: t.priority || 'medium',
-        status: t.status || 'todo',
-        category: 'assignment',
-        submissionUrl: t.submissionUrl,
-      });
-    }
-  }
-
-  if (catchup.conductedExams?.length) {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
     const userRows = await db.select('SELECT active_semester_number FROM users WHERE id = $1', [userId]);
     const activeSem = (userRows as any[])[0]?.active_semester_number || 1;
-    for (const e of catchup.conductedExams) {
-      const isAwaiting = Boolean(e.isResultAwaiting);
-      const savedExam = await nativeAddExam({
-        userId,
-        courseId: e.courseId,
-        title: e.title,
-        examCategory: e.examCategory || 'mtt',
-        examType: e.examType || 'theory',
-        examDate: e.examDate || getLocalDateString(),
-        maxMarks: e.maxMarks ?? 20,
-        marksObtained: !isAwaiting ? e.marksObtained : undefined,
-        isResultAwaiting: isAwaiting,
-        semesterNumber: activeSem,
-        notes: 'Conducted prior to onboarding',
-      });
-      if (e.courseId) {
-        const cat = e.examCategory || 'mtt';
-        const assessCat = cat === 'ett' ? 'end' : cat === 'mtt' ? 'mid' : 'continuous';
-        const tag = e.examType === 'practical' || cat === 'viva'
-          ? (cat === 'viva' ? 'viva' : 'practical')
-          : cat === 'project'
-          ? 'project'
-          : 'theory';
-        await nativeSaveAssessmentItem({
-          id: `exitem_${savedExam.id}`,
+
+    if (catchup.attendancePct != null) {
+      await db.execute('UPDATE users SET initial_attendance_pct = $1 WHERE id = $2', [catchup.attendancePct, userId]);
+      if (applyToExistingCourses) {
+        const existingCourses = await db.select(
+          'SELECT id, baseline_classes_held FROM courses WHERE user_id = $1 AND COALESCE(semester_number, 1) = $2',
+          [userId, activeSem]
+        );
+        for (const c of existingCourses as any[]) {
+          if (Number(c.baseline_classes_held) > 0) continue; // Preserve custom per-course ERP baselines
+          const held = 30;
+          const attended = Math.round(held * (catchup.attendancePct / 100));
+          await db.execute(
+            'UPDATE courses SET baseline_classes_held = $1, baseline_attended_classes = $2 WHERE id = $3',
+            [held, attended, c.id]
+          );
+        }
+      }
+    }
+
+    if (catchup.completedTasks?.length) {
+      for (const t of catchup.completedTasks) {
+        await addTaskCore(db, {
           userId,
-          courseId: e.courseId,
-          category: assessCat,
-          customTitle: e.title.trim(),
-          componentTag: tag,
-          rawMaxMarks: e.maxMarks ?? 20,
-          score: !isAwaiting ? e.marksObtained : undefined,
-          examDate: e.examDate || getLocalDateString(),
-          status: !isAwaiting && e.marksObtained !== undefined ? 'declared' : 'completed',
+          courseId: t.courseId,
+          title: t.title,
+          dueDate: t.dueDate || getLocalDateString(),
+          dueTime: '23:59',
+          priority: 'medium',
+          status: 'completed',
+          category: 'assignment',
           semesterNumber: activeSem,
         });
       }
     }
-  }
+
+    if (catchup.pendingTasks?.length) {
+      for (const t of catchup.pendingTasks) {
+        await addTaskCore(db, {
+          userId,
+          courseId: t.courseId,
+          title: t.title,
+          dueDate: t.dueDate || getLocalDateString(),
+          dueTime: '23:59',
+          priority: t.priority || 'medium',
+          status: t.status || 'todo',
+          category: 'assignment',
+          submissionUrl: t.submissionUrl,
+          semesterNumber: activeSem,
+        });
+      }
+    }
+
+    if (catchup.conductedExams?.length) {
+      for (const e of catchup.conductedExams) {
+        const isAwaiting = Boolean(e.isResultAwaiting);
+        const savedExam = await addExamCore(db, {
+          userId,
+          courseId: e.courseId,
+          title: e.title,
+          examCategory: e.examCategory || 'mtt',
+          examType: e.examType || 'theory',
+          examDate: e.examDate || getLocalDateString(),
+          maxMarks: e.maxMarks ?? 20,
+          marksObtained: !isAwaiting ? e.marksObtained : undefined,
+          isResultAwaiting: isAwaiting,
+          semesterNumber: activeSem,
+          notes: 'Conducted prior to onboarding',
+        });
+        if (e.courseId) {
+          const cat = e.examCategory || 'mtt';
+          const assessCat = cat === 'ett' ? 'end' : cat === 'mtt' ? 'mid' : 'continuous';
+          const tag = e.examType === 'practical' || cat === 'viva'
+            ? (cat === 'viva' ? 'viva' : 'practical')
+            : cat === 'project'
+            ? 'project'
+            : 'theory';
+          await saveAssessmentItemCore(db, {
+            id: `exitem_${savedExam.id}`,
+            userId,
+            courseId: e.courseId,
+            category: assessCat,
+            customTitle: e.title.trim(),
+            componentTag: tag,
+            rawMaxMarks: e.maxMarks ?? 20,
+            score: !isAwaiting ? e.marksObtained : undefined,
+            examDate: e.examDate || getLocalDateString(),
+            status: !isAwaiting && e.marksObtained !== undefined ? 'declared' : 'completed',
+            semesterNumber: activeSem,
+          });
+        }
+      }
+    }
+  });
 }
 
 /**
  * Course Assessment Scheme Operations
  */
-export async function nativeSaveAssessmentScheme(scheme: CourseAssessmentScheme): Promise<CourseAssessmentScheme> {
-  const db = await getNativeDb();
-  const id = scheme.id && scheme.id.length > 5 ? scheme.id : `sch_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+async function saveAssessmentSchemeCore(db: any, scheme: CourseAssessmentScheme): Promise<CourseAssessmentScheme> {
+  const candidateId = scheme.id && scheme.id.length > 5 ? scheme.id : `sch_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
   const semNum = scheme.semesterNumber || 1;
 
-  if (db) {
-    await db.execute(`
-      INSERT INTO course_assessment_schemes (
-        id, user_id, course_id, ca_evaluation_rule, ca_weight_mode, mtt_weight_mode, ett_weight_mode, ca_best_count,
-        ca_weightage_total, mtt_weightage_total, ett_weightage_total,
-        attendance_weightage_total, has_separate_theory_practical_mtt,
-        has_separate_theory_practical_ett, notes, semester_number
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-      ON CONFLICT(user_id, course_id) DO UPDATE SET
-        ca_evaluation_rule = excluded.ca_evaluation_rule,
-        ca_weight_mode = excluded.ca_weight_mode,
-        mtt_weight_mode = excluded.mtt_weight_mode,
-        ett_weight_mode = excluded.ett_weight_mode,
-        ca_best_count = excluded.ca_best_count,
-        ca_weightage_total = excluded.ca_weightage_total,
-        mtt_weightage_total = excluded.mtt_weightage_total,
-        ett_weightage_total = excluded.ett_weightage_total,
-        attendance_weightage_total = excluded.attendance_weightage_total,
-        has_separate_theory_practical_mtt = excluded.has_separate_theory_practical_mtt,
-        has_separate_theory_practical_ett = excluded.has_separate_theory_practical_ett,
-        notes = excluded.notes,
-        semester_number = excluded.semester_number
-    `, [
-      id, scheme.userId, scheme.courseId, scheme.caEvaluationRule || 'all_mandatory',
-      scheme.caWeightMode || 'equal', scheme.mttWeightMode || 'equal', scheme.ettWeightMode || 'equal',
-      scheme.caBestCount || 2, scheme.caWeightageTotal ?? 25, scheme.mttWeightageTotal ?? 20,
-      scheme.ettWeightageTotal ?? 50, scheme.attendanceWeightageTotal ?? 5,
-      scheme.hasSeparateTheoryPracticalMtt ? 1 : 0, scheme.hasSeparateTheoryPracticalEtt ? 1 : 0,
-      scheme.notes || null, semNum
-    ]);
-  }
+  await db.execute(`
+    INSERT INTO course_assessment_schemes (
+      id, user_id, course_id, ca_evaluation_rule, ca_weight_mode, mtt_weight_mode, ett_weight_mode, ca_best_count,
+      ca_weightage_total, mtt_weightage_total, ett_weightage_total,
+      attendance_weightage_total, has_separate_theory_practical_mtt,
+      has_separate_theory_practical_ett, notes, semester_number
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+    ON CONFLICT(user_id, course_id) DO UPDATE SET
+      ca_evaluation_rule = excluded.ca_evaluation_rule,
+      ca_weight_mode = excluded.ca_weight_mode,
+      mtt_weight_mode = excluded.mtt_weight_mode,
+      ett_weight_mode = excluded.ett_weight_mode,
+      ca_best_count = excluded.ca_best_count,
+      ca_weightage_total = excluded.ca_weightage_total,
+      mtt_weightage_total = excluded.mtt_weightage_total,
+      ett_weightage_total = excluded.ett_weightage_total,
+      attendance_weightage_total = excluded.attendance_weightage_total,
+      has_separate_theory_practical_mtt = excluded.has_separate_theory_practical_mtt,
+      has_separate_theory_practical_ett = excluded.has_separate_theory_practical_ett,
+      notes = excluded.notes,
+      semester_number = excluded.semester_number
+  `, [
+    candidateId, scheme.userId, scheme.courseId, scheme.caEvaluationRule || 'all_mandatory',
+    scheme.caWeightMode || 'equal', scheme.mttWeightMode || 'equal', scheme.ettWeightMode || 'equal',
+    scheme.caBestCount || 2, scheme.caWeightageTotal ?? 25, scheme.mttWeightageTotal ?? 20,
+    scheme.ettWeightageTotal ?? 50, scheme.attendanceWeightageTotal ?? 5,
+    scheme.hasSeparateTheoryPracticalMtt ? 1 : 0, scheme.hasSeparateTheoryPracticalEtt ? 1 : 0,
+    scheme.notes || null, semNum
+  ]);
 
-  return { ...scheme, id, semesterNumber: semNum };
+  // Query actual persisted id so ON CONFLICT updates return the existing DB id (prevents FK mismatches in assessment_items)
+  const persisted = await db.select(
+    'SELECT id FROM course_assessment_schemes WHERE user_id = $1 AND course_id = $2',
+    [scheme.userId, scheme.courseId]
+  );
+  const actualId = (persisted as any[])[0]?.id || candidateId;
+
+  return { ...scheme, id: actualId, semesterNumber: semNum };
+}
+
+export async function nativeSaveAssessmentScheme(scheme: CourseAssessmentScheme): Promise<CourseAssessmentScheme> {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
+    return saveAssessmentSchemeCore(db, scheme);
+  });
 }
 
 export async function nativeDeleteAssessmentScheme(schemeId: string, userId: string): Promise<void> {
-  const db = await getNativeDb();
-  if (db) {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
+    await db.execute('DELETE FROM assessment_items WHERE scheme_id = $1 AND user_id = $2', [schemeId, userId]);
     await db.execute('DELETE FROM course_assessment_schemes WHERE id = $1 AND user_id = $2', [schemeId, userId]);
-  }
+  });
 }
 
 /**
  * Assessment Items Operations (CAs, MTTs, ETTs)
  */
-export async function nativeSaveAssessmentItem(item: AssessmentItem): Promise<AssessmentItem> {
-  const db = await getNativeDb();
+async function saveAssessmentItemCore(db: any, item: AssessmentItem): Promise<AssessmentItem> {
   const id = item.id && item.id.length > 5 ? item.id : `as_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
   const semNum = item.semesterNumber || 1;
   const resolvedWeightage =
@@ -1805,39 +1999,37 @@ export async function nativeSaveAssessmentItem(item: AssessmentItem): Promise<As
       ? 12.5
       : null;
 
-  if (db) {
-    await db.execute(`
-      INSERT INTO assessment_items (
-        id, user_id, course_id, scheme_id, category, custom_title, component_tag,
-        raw_max_marks, score, weightage_percent, is_compulsory, is_dropped,
-        exam_date, start_time, end_time, room_or_lab, seat_number, status, semester_number
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0, $12, $13, $14, $15, $16, $17, $18)
-      ON CONFLICT(id) DO UPDATE SET
-        course_id = excluded.course_id,
-        scheme_id = excluded.scheme_id,
-        category = excluded.category,
-        custom_title = excluded.custom_title,
-        component_tag = excluded.component_tag,
-        raw_max_marks = excluded.raw_max_marks,
-        score = excluded.score,
-        weightage_percent = excluded.weightage_percent,
-        is_compulsory = excluded.is_compulsory,
-        exam_date = excluded.exam_date,
-        start_time = excluded.start_time,
-        end_time = excluded.end_time,
-        room_or_lab = excluded.room_or_lab,
-        seat_number = excluded.seat_number,
-        status = excluded.status,
-        semester_number = excluded.semester_number
-    `, [
-      id, item.userId, item.courseId, item.schemeId || null, item.category || 'continuous',
-      (item.customTitle || 'Assessment').trim(), item.componentTag || 'general',
-      item.rawMaxMarks ?? 30, item.score ?? null, resolvedWeightage,
-      item.isCompulsory ? 1 : 0, item.examDate || null, item.startTime || null,
-      item.endTime || null, item.roomOrLab || null, item.seatNumber || null,
-      item.status || 'upcoming', semNum
-    ]);
-  }
+  await db.execute(`
+    INSERT INTO assessment_items (
+      id, user_id, course_id, scheme_id, category, custom_title, component_tag,
+      raw_max_marks, score, weightage_percent, is_compulsory, is_dropped,
+      exam_date, start_time, end_time, room_or_lab, seat_number, status, semester_number
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0, $12, $13, $14, $15, $16, $17, $18)
+    ON CONFLICT(id) DO UPDATE SET
+      course_id = excluded.course_id,
+      scheme_id = excluded.scheme_id,
+      category = excluded.category,
+      custom_title = excluded.custom_title,
+      component_tag = excluded.component_tag,
+      raw_max_marks = excluded.raw_max_marks,
+      score = excluded.score,
+      weightage_percent = excluded.weightage_percent,
+      is_compulsory = excluded.is_compulsory,
+      exam_date = excluded.exam_date,
+      start_time = excluded.start_time,
+      end_time = excluded.end_time,
+      room_or_lab = excluded.room_or_lab,
+      seat_number = excluded.seat_number,
+      status = excluded.status,
+      semester_number = excluded.semester_number
+  `, [
+    id, item.userId, item.courseId, item.schemeId || null, item.category || 'continuous',
+    (item.customTitle || 'Assessment').trim(), item.componentTag || 'general',
+    item.rawMaxMarks ?? 30, item.score ?? null, resolvedWeightage,
+    item.isCompulsory ? 1 : 0, item.examDate || null, item.startTime || null,
+    item.endTime || null, item.roomOrLab || null, item.seatNumber || null,
+    item.status || 'upcoming', semNum
+  ]);
 
   return {
     ...item,
@@ -1847,19 +2039,25 @@ export async function nativeSaveAssessmentItem(item: AssessmentItem): Promise<As
   };
 }
 
+export async function nativeSaveAssessmentItem(item: AssessmentItem): Promise<AssessmentItem> {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
+    return saveAssessmentItemCore(db, item);
+  });
+}
+
 export async function nativeDeleteAssessmentItem(itemId: string, userId: string): Promise<void> {
-  const db = await getNativeDb();
-  if (db) {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
     await db.execute('DELETE FROM assessment_items WHERE id = $1 AND user_id = $2', [itemId, userId]);
-  }
+  });
 }
 
 /**
  * Attendance Policy Operations
  */
-export async function nativeSaveAttendancePolicy(policy: UserAttendancePolicy): Promise<UserAttendancePolicy> {
-  const db = await getNativeDb();
-  if (!db || !policy.userId) return policy;
+async function saveAttendancePolicyCore(db: any, policy: UserAttendancePolicy): Promise<UserAttendancePolicy> {
+  if (!policy.userId) throw new Error('User ID is required to save attendance policy.');
 
   await db.execute(`
     INSERT INTO user_attendance_policies (
@@ -1894,137 +2092,224 @@ export async function nativeSaveAttendancePolicy(policy: UserAttendancePolicy): 
   return policy;
 }
 
-export async function nativeRestoreStudentData(userId: string, data: StudentData): Promise<void> {
-  const db = await getNativeDb();
-  if (!db) return;
-  await nativeWipeData(userId);
+export async function nativeSaveAttendancePolicy(policy: UserAttendancePolicy): Promise<UserAttendancePolicy> {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
+    return saveAttendancePolicyCore(db, policy);
+  });
+}
 
-  const courseIdMap = new Map<string, string>();
-  const makeId = (prefix: string) =>
-    `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-
-  for (const c of data.courses || []) {
-    const newId = makeId('c');
-    if (c.id) courseIdMap.set(c.id, newId);
-    await db.execute(`
-      INSERT INTO courses (
-        id, user_id, code, name, professor, default_room, color_hex, credits,
-        attendance_goal, total_classes_held, attended_classes, baseline_classes_held,
-        baseline_attended_classes, syllabus_url, drive_folder_link, professor_email,
-        cabin_room, semester_number, bonus_classes, bonus_percentage, bonus_reason
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
-    `, [
-      newId, userId, c.code || 'COURSE', c.name || 'Untitled Course', c.professor || null,
-      c.defaultRoom || null, c.color || '#3b82f6', c.credits || 3,
-      c.attendanceGoal != null ? c.attendanceGoal : null,
-      c.totalClasses || 0, c.attendedClasses || 0,
-      c.baselineClassesHeld || 0, c.baselineAttendedClasses || 0,
-      c.syllabusUrl || null, c.driveFolderLink || null,
-      c.professorEmail || null, c.cabinRoom || null, c.semesterNumber || 1,
-      c.bonusClasses || 0, c.bonusPercentage || 0, c.bonusReason || null
-    ]);
+async function restoreStudentDataCore(
+  db: any,
+  userId: string,
+  data: StudentData,
+  skipRollback: boolean = false
+): Promise<void> {
+  if (!data || typeof data !== 'object' || !Array.isArray(data.courses)) {
+    throw new Error('Invalid backup payload: courses list is missing.');
   }
 
-  for (const s of data.timeSlots || []) {
-    const targetCourseId = courseIdMap.get(s.courseId);
-    if (!targetCourseId) continue;
-    await nativeAddTimeSlot({ ...s, courseId: targetCourseId, userId });
-  }
+  const previousBackup = !skipRollback ? await fetchStudentDataCore(db, userId).catch(() => null) : null;
 
-  const taskIdMap = new Map<string, string>();
-  for (const t of data.tasks || []) {
-    const targetCourseId = t.courseId ? courseIdMap.get(t.courseId) : undefined;
-    const savedTask = await nativeAddTask({ ...t, courseId: targetCourseId, userId });
-    if (t.id) taskIdMap.set(t.id, savedTask.id);
-  }
+  try {
+    await wipeDataCore(db, userId);
 
-  for (const r of data.attendanceRecords || []) {
-    const targetCourseId = courseIdMap.get(r.courseId);
-    if (!targetCourseId) continue;
-    await db.execute(`
-      INSERT INTO attendance_records (
-        id, user_id, course_id, log_date, status, note, document_ref, periods_count, semester_number
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-    `, [
-      makeId('att'), userId, targetCourseId, r.date || getLocalDateString(),
-      r.status || 'present', r.note || null, r.documentRef || null,
-      r.periodsCount || 1, r.semesterNumber || 1
-    ]);
-  }
+    const courseIdMap = new Map<string, string>();
+    const makeId = (prefix: string) =>
+      `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
 
-  const examIdMap = new Map<string, string>();
-  for (const e of data.exams || []) {
-    const targetCourseId = e.courseId ? courseIdMap.get(e.courseId) : undefined;
-    const savedExam = await nativeAddExam({ ...e, courseId: targetCourseId, userId });
-    if (e.id) examIdMap.set(e.id, savedExam.id);
-  }
-
-  for (const h of data.holidays || []) {
-    await nativeAddHoliday({ ...h, userId });
-  }
-
-  for (const o of data.scheduleOverrides || []) {
-    await nativeAddScheduleOverride({ ...o, userId });
-  }
-
-  const schemeIdMap = new Map<string, string>();
-  for (const sch of data.assessmentSchemes || []) {
-    const targetCourseId = courseIdMap.get(sch.courseId);
-    if (!targetCourseId) continue;
-    const saved = await nativeSaveAssessmentScheme({ ...sch, id: makeId('sch'), courseId: targetCourseId, userId });
-    if (sch.id) schemeIdMap.set(sch.id, saved.id);
-  }
-
-  for (const item of data.assessments || []) {
-    const targetCourseId = courseIdMap.get(item.courseId);
-    if (!targetCourseId) continue;
-    const targetSchemeId = item.schemeId ? schemeIdMap.get(item.schemeId) : undefined;
-    let remappedId = makeId('as');
-    if (item.id?.startsWith('exitem_')) {
-      const mappedExam = examIdMap.get(item.id.slice(7));
-      if (mappedExam) remappedId = `exitem_${mappedExam}`;
-    } else if (item.id?.startsWith('taskca_')) {
-      const mappedTask = taskIdMap.get(item.id.slice(7));
-      if (mappedTask) remappedId = `taskca_${mappedTask}`;
+    for (const c of data.courses || []) {
+      const newId = makeId('c');
+      if (c.id) courseIdMap.set(c.id, newId);
+      await db.execute(`
+        INSERT INTO courses (
+          id, user_id, code, name, professor, default_room, color_hex, credits,
+          attendance_goal, total_classes_held, attended_classes, baseline_classes_held,
+          baseline_attended_classes, syllabus_url, drive_folder_link, professor_email,
+          cabin_room, semester_number, bonus_classes, bonus_percentage, bonus_reason
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+      `, [
+        newId, userId, c.code || 'COURSE', c.name || 'Untitled Course', c.professor || null,
+        c.defaultRoom || null, c.color || '#3b82f6', c.credits || 3,
+        c.attendanceGoal != null ? c.attendanceGoal : null,
+        c.totalClasses || 0, c.attendedClasses || 0,
+        c.baselineClassesHeld || 0, c.baselineAttendedClasses || 0,
+        c.syllabusUrl || null, c.driveFolderLink || null,
+        c.professorEmail || null, c.cabinRoom || null, c.semesterNumber || 1,
+        c.bonusClasses || 0, c.bonusPercentage || 0, c.bonusReason || null
+      ]);
     }
-    await nativeSaveAssessmentItem({
-      ...item,
-      id: remappedId,
-      courseId: targetCourseId,
-      schemeId: targetSchemeId,
-      userId,
-    });
-  }
 
-  if (data.attendancePolicy) {
-    await nativeSaveAttendancePolicy({ ...data.attendancePolicy, userId });
-  }
+    for (const s of data.timeSlots || []) {
+      const targetCourseId = courseIdMap.get(s.courseId);
+      if (!targetCourseId) continue;
+      await addTimeSlotCore(db, { ...s, courseId: targetCourseId, userId });
+    }
 
-  if (Array.isArray(data.semesters) && data.semesters.length > 0) {
-    await db.execute('DELETE FROM academic_semesters WHERE user_id = $1', [userId]);
-    await nativeBackfillSemesters(userId, data.semesters.map((s) => ({ ...s, userId })));
+    const taskIdMap = new Map<string, string>();
+    for (const t of data.tasks || []) {
+      const targetCourseId = t.courseId ? courseIdMap.get(t.courseId) : undefined;
+      const savedTask = await addTaskCore(db, { ...t, courseId: targetCourseId, userId });
+      if (t.id) taskIdMap.set(t.id, savedTask.id);
+    }
+
+    for (const r of data.attendanceRecords || []) {
+      const targetCourseId = courseIdMap.get(r.courseId);
+      if (!targetCourseId) continue;
+      await db.execute(`
+        INSERT INTO attendance_records (
+          id, user_id, course_id, log_date, status, note, document_ref, periods_count, semester_number
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      `, [
+        makeId('att'), userId, targetCourseId, r.date || getLocalDateString(),
+        r.status || 'present', r.note || null, r.documentRef || null,
+        r.periodsCount || 1, r.semesterNumber || 1
+      ]);
+    }
+
+    const assessmentIdMap = new Map<string, string>();
+    for (const item of data.assessments || []) {
+      if (
+        item.id &&
+        !item.id.startsWith('exitem_') &&
+        !item.id.startsWith('taskca_')
+      ) {
+        assessmentIdMap.set(item.id, makeId('as'));
+      }
+    }
+
+    const examIdMap = new Map<string, string>();
+    for (const e of data.exams || []) {
+      const targetCourseId = e.courseId ? courseIdMap.get(e.courseId) : undefined;
+      let targetExamId: string | undefined;
+      if (e.id?.startsWith('acitem_')) {
+        const mappedAssess = assessmentIdMap.get(e.id.slice(7));
+        if (mappedAssess) targetExamId = `acitem_${mappedAssess}`;
+      }
+      const savedExam = await addExamCore(db, { ...e, id: targetExamId, courseId: targetCourseId, userId });
+      if (e.id) examIdMap.set(e.id, savedExam.id);
+    }
+
+    for (const h of data.holidays || []) {
+      if (!h.startDate || !h.endDate) continue;
+      await addHolidayCore(db, { ...h, userId });
+    }
+
+    for (const o of data.scheduleOverrides || []) {
+      if (!o.date || !o.runDaySchedule) continue;
+      await addScheduleOverrideCore(db, { ...o, userId });
+    }
+
+    const schemeIdMap = new Map<string, string>();
+    for (const sch of data.assessmentSchemes || []) {
+      const targetCourseId = courseIdMap.get(sch.courseId);
+      if (!targetCourseId) continue;
+      const saved = await saveAssessmentSchemeCore(db, { ...sch, id: makeId('sch'), courseId: targetCourseId, userId });
+      if (sch.id) schemeIdMap.set(sch.id, saved.id);
+    }
+
+    for (const item of data.assessments || []) {
+      const targetCourseId = courseIdMap.get(item.courseId);
+      if (!targetCourseId) continue;
+      const targetSchemeId = item.schemeId ? schemeIdMap.get(item.schemeId) : undefined;
+      let remappedId = (item.id && assessmentIdMap.get(item.id)) || makeId('as');
+      if (item.id?.startsWith('exitem_')) {
+        const mappedExam = examIdMap.get(item.id.slice(7));
+        if (mappedExam) remappedId = `exitem_${mappedExam}`;
+      } else if (item.id?.startsWith('taskca_')) {
+        const mappedTask = taskIdMap.get(item.id.slice(7));
+        if (mappedTask) remappedId = `taskca_${mappedTask}`;
+      }
+      await saveAssessmentItemCore(db, {
+        ...item,
+        id: remappedId,
+        courseId: targetCourseId,
+        schemeId: targetSchemeId,
+        userId,
+      });
+    }
+
+    if (data.attendancePolicy) {
+      await saveAttendancePolicyCore(db, { ...data.attendancePolicy, userId });
+    }
+
+    if (Array.isArray(data.semesters) && data.semesters.length > 0) {
+      await db.execute('DELETE FROM academic_semesters WHERE user_id = $1', [userId]);
+      await backfillSemestersCore(db, userId, data.semesters.map((s) => ({ ...s, userId })));
+    }
+
+    if (data.theme) {
+      await db.execute('UPDATE users SET theme_preference = $1 WHERE id = $2', [data.theme, userId]);
+    }
+    if (data.activeSemesterNumber) {
+      await db.execute('UPDATE users SET active_semester_number = $1, semester = $2 WHERE id = $3', [
+        data.activeSemesterNumber,
+        `Semester ${data.activeSemesterNumber}`,
+        userId,
+      ]);
+    }
+  } catch (err) {
+    if (previousBackup && !skipRollback) {
+      try {
+        await restoreStudentDataCore(db, userId, previousBackup, true);
+      } catch (rbErr) {
+        console.error('Native rollback restore failed:', rbErr);
+      }
+    }
+    throw err;
   }
+}
+
+export async function nativeRestoreStudentData(
+  userId: string,
+  data: StudentData,
+  skipRollback: boolean = false
+): Promise<void> {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
+    await restoreStudentDataCore(db, userId, data, skipRollback);
+  });
 }
 
 /**
  * Local Snapshot & Automated Rollback Operations
  */
+async function pruneSnapshotsCore(db: any, userId: string, keepCount: number = 7): Promise<void> {
+  try {
+    const rows = await db.select(`
+      SELECT id FROM local_snapshots
+      WHERE user_id = $1
+      ORDER BY created_at DESC
+    `, [userId]);
+
+    const all = rows as { id: string }[];
+    if (all.length > keepCount) {
+      const toDelete = all.slice(keepCount);
+      for (const item of toDelete) {
+        await db.execute('DELETE FROM local_snapshots WHERE id = $1', [item.id]);
+      }
+    }
+  } catch (err) {
+    console.warn('Prune snapshots warning:', err);
+  }
+}
+
 export async function nativeCreateSnapshot(
   userId: string,
   label: string,
   data?: StudentData
 ): Promise<LocalSnapshot> {
-  const db = await getNativeDb();
-  const snapshotData = data || (await nativeFetchStudentData(userId));
-  const rawJson = JSON.stringify(snapshotData);
-  const id = `snp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-  const now = new Date().toISOString();
-  const dataSize = new Blob([rawJson]).size;
-  const courseCount = snapshotData.courses.length;
-  const slotCount = snapshotData.timeSlots.length;
-  const taskCount = snapshotData.tasks.length;
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
+    const snapshotData = data || (await fetchStudentDataCore(db, userId));
+    const rawJson = JSON.stringify(snapshotData);
+    const id = `snp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+    const now = new Date().toISOString();
+    const dataSize = new Blob([rawJson]).size;
+    const courseCount = snapshotData.courses.length;
+    const slotCount = snapshotData.timeSlots.length;
+    const taskCount = snapshotData.tasks.length;
 
-  if (db) {
     await db.execute(`
       INSERT INTO local_snapshots (
         id, user_id, label, snapshot_json, data_size, course_count, slot_count, task_count, created_at
@@ -2032,19 +2317,19 @@ export async function nativeCreateSnapshot(
     `, [id, userId, label, rawJson, dataSize, courseCount, slotCount, taskCount, now]);
 
     // Automatically prune old snapshots to keep the last 7
-    await nativePruneSnapshots(userId, 7);
-  }
+    await pruneSnapshotsCore(db, userId, 7);
 
-  return {
-    id,
-    userId,
-    label,
-    createdAt: now,
-    dataSize,
-    courseCount,
-    slotCount,
-    taskCount,
-  };
+    return {
+      id,
+      userId,
+      label,
+      createdAt: now,
+      dataSize,
+      courseCount,
+      slotCount,
+      taskCount,
+    };
+  });
 }
 
 export async function nativeGetSnapshots(userId: string): Promise<LocalSnapshot[]> {
@@ -2071,50 +2356,36 @@ export async function nativeGetSnapshots(userId: string): Promise<LocalSnapshot[
 }
 
 export async function nativeRestoreSnapshot(snapshotId: string): Promise<StudentData> {
-  const db = await getNativeDb();
-  if (!db) throw new Error('Native database not available.');
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
 
-  const rows = await db.select(`
-    SELECT user_id, snapshot_json FROM local_snapshots WHERE id = $1
-  `, [snapshotId]);
+    const rows = await db.select(`
+      SELECT user_id, snapshot_json FROM local_snapshots WHERE id = $1
+    `, [snapshotId]);
 
-  if ((rows as any[]).length === 0) {
-    throw new Error('Snapshot not found.');
-  }
+    if ((rows as any[]).length === 0) {
+      throw new Error('Snapshot not found.');
+    }
 
-  const { user_id, snapshot_json } = (rows as any[])[0];
-  const parsedData: StudentData = JSON.parse(snapshot_json);
+    const { user_id, snapshot_json } = (rows as any[])[0];
+    const parsedData: StudentData = JSON.parse(snapshot_json);
 
-  await nativeRestoreStudentData(user_id, parsedData);
-  return await nativeFetchStudentData(user_id);
+    await restoreStudentDataCore(db, user_id, parsedData);
+    return await fetchStudentDataCore(db, user_id);
+  });
 }
 
 export async function nativeDeleteSnapshot(snapshotId: string): Promise<void> {
-  const db = await getNativeDb();
-  if (db) {
+  return runSerializedWrite(async () => {
+    const db = await requireNativeDb();
     await db.execute('DELETE FROM local_snapshots WHERE id = $1', [snapshotId]);
-  }
+  });
 }
 
 export async function nativePruneSnapshots(userId: string, keepCount: number = 7): Promise<void> {
-  const db = await getNativeDb();
-  if (!db) return;
-
-  try {
-    const rows = await db.select(`
-      SELECT id FROM local_snapshots
-      WHERE user_id = $1
-      ORDER BY created_at DESC
-    `, [userId]);
-
-    const all = rows as { id: string }[];
-    if (all.length > keepCount) {
-      const toDelete = all.slice(keepCount);
-      for (const item of toDelete) {
-        await db.execute('DELETE FROM local_snapshots WHERE id = $1', [item.id]);
-      }
-    }
-  } catch (err) {
-    console.warn('Prune snapshots warning:', err);
-  }
+  return runSerializedWrite(async () => {
+    const db = await getNativeDb();
+    if (!db) return;
+    await pruneSnapshotsCore(db, userId, keepCount);
+  });
 }

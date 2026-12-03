@@ -3,6 +3,8 @@ import { StudentData, UserAccount, LocalSnapshot } from '../types';
 import { THEMES } from '../styles/themes';
 import { generateTimetableICS, generateTasksICS, generateExamsICS, downloadFile } from '../utils/calendarExport';
 import { createEncryptedBackup, restoreEncryptedBackup } from '../utils/cryptoBackup';
+import { isNativeApp } from '../services/platform';
+import { useConfirm } from './ConfirmDialog';
 import { 
   apiRestoreStudentData, 
   apiGetSnapshots, 
@@ -50,6 +52,7 @@ export function ExportModal({
   onOpenPdfImport,
   onOpenCalendarSync 
 }: ExportModalProps) {
+  const { confirm, showAlert } = useConfirm();
   const [activeTab, setActiveTab] = useState<'calendar' | 'backup' | 'snapshots' | 'database'>('calendar');
   const [copiedSQL, setCopiedSQL] = useState(false);
   const [importError, setImportError] = useState('');
@@ -106,14 +109,20 @@ export function ExportModal({
   };
 
   const handleRestoreSnapshot = async (id: string) => {
-    if (!window.confirm('Restore timetable and attendance from this snapshot point? Current unsaved entries will be replaced.')) return;
+    const ok = await confirm({
+      title: 'Restore Snapshot?',
+      message: 'Restore timetable and attendance from this snapshot point? Current unsaved entries will be replaced.',
+      confirmLabel: 'Restore',
+      variant: 'warning',
+    });
+    if (!ok) return;
     try {
       setIsRestoring(true);
       const restored = await apiRestoreSnapshot(id, user.id);
       onRestoreState(restored);
       onClose();
     } catch (err: any) {
-      alert(err.message || 'Failed to restore snapshot');
+      await showAlert(err.message || 'Failed to restore snapshot', 'Restore Failed');
     } finally {
       setIsRestoring(false);
     }
@@ -154,6 +163,7 @@ export function ExportModal({
   const handleFileImport = (e: React.ChangeEvent<HTMLInputElement>) => {
     setImportError('');
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
     const reader = new FileReader();
@@ -169,9 +179,8 @@ export function ExportModal({
             const res = await apiRestoreStudentData(user.id, dataToRestore);
             onRestoreState(res.data);
             onClose();
-          } catch {
-            onRestoreState(dataToRestore);
-            onClose();
+          } catch (err: any) {
+            setImportError(err?.message || 'Failed to restore backup data to database.');
           } finally {
             setIsRestoring(false);
           }
@@ -213,6 +222,7 @@ export function ExportModal({
   const handleRestoreEncryptedFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     setCryptoError('');
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     if (!decryptPassphrase) {
       setCryptoError('Please enter your backup passphrase first to decrypt the file.');
@@ -237,7 +247,10 @@ export function ExportModal({
     reader.readAsText(file);
   };
 
-  const sampleSQL = `-- Connect to your local SQLite file 'data/academiasync.db'
+  const nativeDesktop = isNativeApp();
+  const dbPathLabel = nativeDesktop ? 'App Data / academiasync.db (Tauri SQLite)' : 'data/academiasync.db';
+
+  const sampleSQL = `-- Connect to your local SQLite file '${dbPathLabel}'
 SELECT c.code, c.name, ts.day_of_week, ts.start_time, ts.end_time, ts.room
 FROM time_slots ts
 JOIN courses c ON ts.course_id = c.id
@@ -250,10 +263,14 @@ SELECT code, name, attended_classes, total_classes_held,
 FROM courses
 WHERE user_id = '${user.id}';`;
 
-  const handleCopySQL = () => {
-    navigator.clipboard.writeText(sampleSQL);
-    setCopiedSQL(true);
-    setTimeout(() => setCopiedSQL(false), 2000);
+  const handleCopySQL = async () => {
+    try {
+      await navigator.clipboard.writeText(sampleSQL);
+      setCopiedSQL(true);
+      setTimeout(() => setCopiedSQL(false), 2000);
+    } catch {
+      // Ignore clipboard permission errors
+    }
   };
 
   return (
@@ -689,7 +706,7 @@ WHERE user_id = '${user.id}';`;
               </div>
 
               <p className="text-xs text-slate-400 mb-3">
-                Your database tables are stored in your zero-config local file <code className="text-indigo-300">data/academiasync.db</code>.
+                Your database tables are stored in your local SQLite database <code className="text-indigo-300">{dbPathLabel}</code>.
               </p>
 
               <pre className="p-3 rounded-xl bg-black/50 text-[11px] font-mono text-emerald-300 overflow-x-auto max-h-48 scrollbar-thin">

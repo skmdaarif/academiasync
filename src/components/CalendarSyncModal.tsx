@@ -4,6 +4,7 @@ import { THEMES } from '../styles/themes';
 import { isNativeApp } from '../services/platform';
 import { apiGetCalendarToken, apiRegenerateCalendarToken } from '../services/api';
 import { generateComprehensiveICS, downloadFile } from '../utils/calendarExport';
+import { useConfirm } from './ConfirmDialog';
 import {
   X,
   Calendar,
@@ -26,15 +27,23 @@ interface CalendarSyncModalProps {
 }
 
 export function CalendarSyncModal({ user, state, onClose }: CalendarSyncModalProps) {
+  const { confirm } = useConfirm();
   const theme = THEMES[state.theme] || THEMES['dark-slate'];
+  const nativeDesktop = isNativeApp();
 
   const [calendarToken, setCalendarToken] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
-  const [activeTab, setActiveTab] = useState<'subscribe' | 'export' | 'guide'>('subscribe');
+  const [activeTab, setActiveTab] = useState<'subscribe' | 'export' | 'guide'>(
+    nativeDesktop ? 'export' : 'subscribe'
+  );
   const [isRegenerating, setIsRegenerating] = useState<boolean>(false);
 
   useEffect(() => {
+    if (nativeDesktop) {
+      setLoading(false);
+      return;
+    }
     let mounted = true;
     apiGetCalendarToken(user.id).then((token) => {
       if (mounted) {
@@ -45,22 +54,30 @@ export function CalendarSyncModal({ user, state, onClose }: CalendarSyncModalPro
     return () => {
       mounted = false;
     };
-  }, [user.id]);
+  }, [user.id, nativeDesktop]);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
   const httpsFeedUrl = `${origin}/api/calendar/feed/${calendarToken}.ics`;
   const webcalUrl = httpsFeedUrl.replace(/^https?:\/\//, 'webcal://');
 
-  const handleCopyLink = () => {
-    navigator.clipboard.writeText(httpsFeedUrl);
-    setCopiedLink(true);
-    setTimeout(() => setCopiedLink(false), 2500);
+  const handleCopyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(httpsFeedUrl);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2500);
+    } catch {
+      // Ignore clipboard permission errors
+    }
   };
 
   const handleRegenerate = async () => {
-    if (!window.confirm('Are you sure you want to regenerate your calendar sync link? Any existing devices subscribed using the old link will stop syncing.')) {
-      return;
-    }
+    const confirmed = await confirm({
+      title: 'Regenerate Calendar Link?',
+      message: 'Any existing devices subscribed using the old calendar sync link will stop syncing.',
+      confirmLabel: 'Regenerate',
+      variant: 'warning',
+    });
+    if (!confirmed) return;
     setIsRegenerating(true);
     const newToken = await apiRegenerateCalendarToken(user.id);
     setCalendarToken(newToken);
@@ -162,6 +179,37 @@ export function CalendarSyncModal({ user, state, onClose }: CalendarSyncModalPro
         <div className="p-6 overflow-y-auto space-y-6">
           {activeTab === 'subscribe' && (
             <div className="space-y-5">
+              {nativeDesktop ? (
+                <div
+                  className="p-5 rounded-2xl border space-y-3"
+                  style={{ backgroundColor: theme.cardBg, borderColor: theme.cardBorder }}
+                >
+                  <span className="text-xs font-bold text-amber-400 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Offline Desktop Mode Active
+                  </span>
+                  <p className="text-xs text-zinc-300 leading-relaxed">
+                    Live WebCal subscription URLs require an always-on HTTP server (<code className="text-indigo-300">npm start</code>).
+                    Because the AcademiaSync desktop app runs 100% offline with local SQLite storage, use <strong>Download .ICS File</strong> to export your complete timetable, exams, and deadlines directly into Apple Calendar, Google Calendar, or Outlook.
+                  </p>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      onClick={handleDownloadICS}
+                      className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 shadow-sm inline-flex items-center gap-1.5 transition-all"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download .ICS Now
+                    </button>
+                    <button
+                      onClick={() => setActiveTab('export')}
+                      className="px-4 py-2 rounded-xl text-xs font-semibold text-zinc-200 bg-white/10 hover:bg-white/15 transition-all"
+                    >
+                      Open Export Tab
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
               <div
                 className="p-4 rounded-2xl border"
                 style={{ backgroundColor: theme.cardBg, borderColor: theme.cardBorder }}
@@ -239,6 +287,8 @@ export function CalendarSyncModal({ user, state, onClose }: CalendarSyncModalPro
                   </div>
                 </button>
               </div>
+                </>
+              )}
 
               <div className="rounded-2xl p-3.5 bg-white/5 border border-white/5 flex items-start gap-2.5 text-xs text-zinc-400">
                 <BellRing className="w-4 h-4 text-indigo-400 flex-shrink-0 mt-0.5" />

@@ -1,4 +1,4 @@
-import { useState, useEffect, lazy, Suspense } from 'react';
+import { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { 
   StudentData, 
   Course, 
@@ -77,6 +77,9 @@ const AcademicVaultModal = lazy(() => import('./components/AcademicVaultModal').
 const ProfileSwitcherModal = lazy(() => import('./components/ProfileSwitcherModal').then((m) => ({ default: m.ProfileSwitcherModal })));
 
 const SESSION_KEY = 'academiasync_active_user_v3';
+const VIEW_PREF_PREFIX = 'as_view_';
+const SEM_PREF_PREFIX = 'as_sem_';
+const VALID_VIEWS: StudentData['activeView'][] = ['dashboard', 'timetable', 'tasks', 'attendance', 'exams', 'performance'];
 const INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
 
 export function App() {
@@ -113,9 +116,24 @@ export function App() {
   const [showHolidayModal, setShowHolidayModal] = useState(false);
   const [showProfileSwitcher, setShowProfileSwitcher] = useState(false);
   const [savedProfiles, setSavedProfiles] = useState<UserAccount[]>([]);
-  const [selectedSemesterNumber, setSelectedSemesterNumber] = useState<number | null>(null);
+  const [selectedSemesterNumber, setSelectedSemesterNumber] = useState<number | null>(() => {
+    try {
+      if (!currentUser?.id) return null;
+      const raw = localStorage.getItem(`${SEM_PREF_PREFIX}${currentUser.id}`);
+      const parsed = raw ? parseInt(raw, 10) : NaN;
+      return !Number.isNaN(parsed) && parsed > 0 ? parsed : null;
+    } catch {
+      return null;
+    }
+  });
   const [focusedGradeCourseId, setFocusedGradeCourseId] = useState<string | undefined>(undefined);
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' | 'warning' } | null>(null);
+  const latestStateRef = useRef<StudentData>(state);
+  const justAuthenticatedUserIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    latestStateRef.current = state;
+  }, [state]);
 
   const showToast = (text: string, type: 'success' | 'error' | 'info' | 'warning' = 'info') => {
     setToastMessage({ text, type });
@@ -129,28 +147,45 @@ export function App() {
       const profiles = await apiGetSavedProfiles();
       setSavedProfiles(profiles);
       setShowProfileSwitcher(true);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to load profiles:', err);
+      showToast(err?.message || 'Failed to load profiles.', 'error');
     }
   };
 
   const handleSwitchUser = async (targetUser: UserAccount) => {
     try {
       const data = await apiFetchStudentData(targetUser.id);
-      setCurrentUser(targetUser);
-      setState(data);
-      if (targetUser.theme) {
-        setState((prev) => ({ ...prev, theme: targetUser.theme! }));
+      let savedView: StudentData['activeView'] | null = null;
+      let savedSem: number | null = null;
+      try {
+        const rawView = localStorage.getItem(`${VIEW_PREF_PREFIX}${targetUser.id}`) as StudentData['activeView'] | null;
+        if (rawView && VALID_VIEWS.includes(rawView)) savedView = rawView;
+        const rawSem = localStorage.getItem(`${SEM_PREF_PREFIX}${targetUser.id}`);
+        const parsedSem = rawSem ? parseInt(rawSem, 10) : NaN;
+        if (!Number.isNaN(parsedSem) && parsedSem > 0) savedSem = parsedSem;
+      } catch {
+        // Ignore storage errors
       }
-      showToast(`Switched profile to ${targetUser.name}`, 'success');
-    } catch (err) {
+      justAuthenticatedUserIdRef.current = targetUser.id;
+      setSelectedSemesterNumber(savedSem);
+      const nextUser = data.profile ? { ...targetUser, ...data.profile } : targetUser;
+      setCurrentUser(nextUser);
+      setState({
+        ...data,
+        activeView: savedView || data.activeView || 'dashboard',
+        theme: nextUser.theme || data.theme || 'dark-slate',
+      });
+      showToast(`Switched profile to ${nextUser.name}`, 'success');
+    } catch (err: any) {
       console.error('Failed to switch user:', err);
-      showToast('Failed to load student data', 'error');
+      showToast(err?.message || 'Failed to load student data', 'error');
     }
   };
 
   const handleAddNewProfile = () => {
     setShowProfileSwitcher(false);
+    setSelectedSemesterNumber(null);
     setCurrentUser(null);
     setState({
       courses: [],
@@ -173,24 +208,65 @@ export function App() {
   }, [currentUser]);
 
   useEffect(() => {
-    if (currentUser?.id) {
-      // Load data from backend SQLite/Postgres
-      apiFetchStudentData(currentUser.id)
-        .then((data) => setState(data))
-        .catch((err) => console.error('Failed to load student data:', err));
+    if (!currentUser?.id) return;
+    if (justAuthenticatedUserIdRef.current === currentUser.id) {
+      justAuthenticatedUserIdRef.current = null;
+      return;
     }
+    let cancelled = false;
+    apiFetchStudentData(currentUser.id)
+      .then((data) => {
+        if (cancelled) return;
+        let savedView: StudentData['activeView'] | null = null;
+        try {
+          const rawView = localStorage.getItem(`${VIEW_PREF_PREFIX}${currentUser.id}`) as StudentData['activeView'] | null;
+          if (rawView && VALID_VIEWS.includes(rawView)) {
+            savedView = rawView;
+          }
+        } catch {
+          // Ignore storage error
+        }
+        if (data.profile) {
+          setCurrentUser((prev) =>
+            prev && prev.id === data.profile!.id
+              ? { ...prev, ...data.profile, staySignedIn: prev.staySignedIn ?? data.profile!.staySignedIn }
+              : prev
+          );
+        }
+        setState({
+          ...data,
+          activeView: savedView || data.activeView || 'dashboard',
+        });
+      })
+      .catch((err: any) => {
+        if (cancelled) return;
+        console.error('Failed to load student data:', err);
+        if (err?.isAuthError) {
+          localStorage.removeItem(SESSION_KEY);
+          setSessionExpiredNotice(true);
+          setCurrentUser(null);
+          return;
+        }
+        showToast(err?.message || 'Failed to load student data from database.', 'error');
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [currentUser?.id]);
 
-  // Automated daily rolling snapshot capture
+  // Automated daily rolling snapshot capture (debounced so rapid course setup settles before snapshotting)
   useEffect(() => {
     if (!currentUser?.id || state.courses.length === 0) return;
     const todayDate = getLocalDateString();
     const lastAutoSnapKey = `as_autosnap_${currentUser.id}_${todayDate}`;
-    if (!localStorage.getItem(lastAutoSnapKey)) {
-      apiCreateSnapshot(currentUser.id, `Daily Auto-Snapshot (${todayDate})`, state)
+    if (localStorage.getItem(lastAutoSnapKey)) return;
+
+    const timer = setTimeout(() => {
+      apiCreateSnapshot(currentUser.id, `Daily Auto-Snapshot (${todayDate})`, latestStateRef.current)
         .then(() => localStorage.setItem(lastAutoSnapKey, 'true'))
         .catch((err) => console.warn('Daily auto-snapshot deferred:', err));
-    }
+    }, 3000);
+    return () => clearTimeout(timer);
   }, [currentUser?.id, state.courses.length]);
 
   // Automatic Inactivity Logout:
@@ -270,8 +346,19 @@ export function App() {
         sessionExpiredNotice={sessionExpiredNotice}
         onAuthenticated={(user, data) => {
           setSessionExpiredNotice(false);
+          let savedView: StudentData['activeView'] | null = null;
+          try {
+            const rawView = localStorage.getItem(`${VIEW_PREF_PREFIX}${user.id}`) as StudentData['activeView'] | null;
+            if (rawView && VALID_VIEWS.includes(rawView)) savedView = rawView;
+          } catch {
+            // Ignore storage errors
+          }
+          justAuthenticatedUserIdRef.current = user.id;
           setCurrentUser(user);
-          setState(data);
+          setState({
+            ...data,
+            activeView: savedView || data.activeView || 'dashboard',
+          });
         }}
       />
     );
@@ -279,7 +366,29 @@ export function App() {
 
   // View Switcher
   const handleViewChange = (activeView: StudentData['activeView']) => {
+    if (currentUser?.id) {
+      try {
+        localStorage.setItem(`${VIEW_PREF_PREFIX}${currentUser.id}`, activeView);
+      } catch {
+        // Ignore storage errors
+      }
+    }
     setState((prev) => ({ ...prev, activeView }));
+  };
+
+  const handleSelectSemesterNumber = (semNum: number | null) => {
+    setSelectedSemesterNumber(semNum);
+    if (currentUser?.id) {
+      try {
+        if (semNum !== null) {
+          localStorage.setItem(`${SEM_PREF_PREFIX}${currentUser.id}`, String(semNum));
+        } else {
+          localStorage.removeItem(`${SEM_PREF_PREFIX}${currentUser.id}`);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
   };
 
   // Theme Switcher
@@ -295,6 +404,7 @@ export function App() {
   // Logout Handler
   const handleLogout = () => {
     setSessionExpiredNotice(false);
+    setSelectedSemesterNumber(null);
     setCurrentUser(null);
     setState({
       courses: [],
@@ -429,7 +539,7 @@ export function App() {
   };
 
   // Slot Handlers
-  const handleAddSlot = async (newSlot: Omit<TimeSlot, 'id' | 'userId'>) => {
+  const handleAddSlot = async (newSlot: Omit<TimeSlot, 'id' | 'userId'>): Promise<boolean> => {
     try {
       const activeSem = currentUser.activeSemesterNumber || parseInt(String(currentUser.semester).replace(/\D/g, ''), 10) || 1;
       const created = await apiAddSlot({ ...newSlot, userId: currentUser.id, semesterNumber: activeSem });
@@ -438,13 +548,15 @@ export function App() {
         timeSlots: [...prev.timeSlots, created],
       }));
       showToast('Class slot added to schedule.', 'success');
-    } catch (err) {
+      return true;
+    } catch (err: any) {
       console.error('Error adding slot in database:', err);
-      showToast('Failed to save slot to database.', 'error');
+      showToast(err?.message || 'Failed to save slot to database.', 'error');
+      return false;
     }
   };
 
-  const handleUpdateSlot = async (slot: TimeSlot) => {
+  const handleUpdateSlot = async (slot: TimeSlot): Promise<boolean> => {
     try {
       const updated = await apiUpdateSlot(slot);
       setState((prev) => ({
@@ -453,9 +565,11 @@ export function App() {
       }));
       setEditingSlot(null);
       showToast('Class slot updated successfully.', 'success');
-    } catch (err) {
+      return true;
+    } catch (err: any) {
       console.error('Error updating slot in database:', err);
-      showToast('Failed to update class slot.', 'error');
+      showToast(err?.message || 'Failed to update class slot.', 'error');
+      return false;
     }
   };
 
@@ -471,6 +585,41 @@ export function App() {
       console.error('Error deleting slot in database:', err);
       showToast('Failed to delete class slot.', 'error');
     }
+  };
+
+  // Helper: map Exam -> Assessment category/componentTag and reverse
+  const mapExamCategoryToAssessment = (exam: Exam): { category: AssessmentItem['category']; componentTag: AssessmentItem['componentTag'] } => {
+    const category: AssessmentItem['category'] =
+      exam.examCategory === 'ett' ? 'end' : exam.examCategory === 'mtt' ? 'mid' : 'continuous';
+    const componentTag: AssessmentItem['componentTag'] =
+      exam.examType === 'practical' || exam.examCategory === 'viva'
+        ? exam.examCategory === 'viva'
+          ? 'viva'
+          : 'practical'
+        : exam.examCategory === 'project'
+        ? 'project'
+        : 'theory';
+    return { category, componentTag };
+  };
+
+  const mapAssessmentCategoryToExam = (item: AssessmentItem): { examCategory: Exam['examCategory']; examType: Exam['examType'] } => {
+    const examCategory: Exam['examCategory'] =
+      item.category === 'end'
+        ? 'ett'
+        : item.category === 'mid'
+        ? 'mtt'
+        : item.componentTag === 'viva'
+        ? 'viva'
+        : item.componentTag === 'project'
+        ? 'project'
+        : 'ca';
+    const examType: Exam['examType'] =
+      item.componentTag === 'practical' || item.componentTag === 'viva'
+        ? 'practical'
+        : item.componentTag === 'project'
+        ? 'hybrid'
+        : 'theory';
+    return { examCategory, examType };
   };
 
   // Helper: mirror course-linked Task CA scores into AcademicPerformanceHub assessment_items
@@ -503,35 +652,32 @@ export function App() {
     });
   };
 
-  // Helper: mirror course-linked Exam records into AcademicPerformanceHub assessment_items
+  // Helper: mirror Exam -> AssessmentItem (updates source item if exam came from Academics via acitem_)
   const syncExamToAssessment = async (exam: Exam, existingAssessments: AssessmentItem[]) => {
-    if (!currentUser || !exam.courseId) return;
-    const linkedId = `exitem_${exam.id}`;
+    if (!currentUser) return;
+    const isFromAcademics = exam.id.startsWith('acitem_');
+    const linkedId = isFromAcademics ? exam.id.slice(7) : `exitem_${exam.id}`;
     const existing = existingAssessments.find((a) => a.id === linkedId);
-    const assessCat = exam.examCategory === 'ett' ? 'end' : exam.examCategory === 'mtt' ? 'mid' : 'continuous';
-    const compTag =
-      exam.examType === 'practical' || exam.examCategory === 'viva'
-        ? exam.examCategory === 'viva'
-          ? 'viva'
-          : 'practical'
-        : exam.examCategory === 'project'
-        ? 'project'
-        : 'theory';
+    const resolvedCourseId = exam.courseId || existing?.courseId;
+    if (!resolvedCourseId) return;
+
+    const { category, componentTag } = mapExamCategoryToAssessment(exam);
 
     const savedItem = await apiSaveAssessmentItem({
       id: linkedId,
       userId: currentUser.id,
-      courseId: exam.courseId,
+      courseId: resolvedCourseId,
       schemeId: existing?.schemeId,
-      category: assessCat,
+      category,
       customTitle: exam.title.trim(),
-      componentTag: compTag,
-      rawMaxMarks: Number(exam.maxMarks) || (assessCat === 'end' ? 100 : assessCat === 'mid' ? 50 : 30),
+      componentTag,
+      rawMaxMarks: Number(exam.maxMarks) || (category === 'end' ? 100 : category === 'mid' ? 50 : 30),
       score:
         !exam.isResultAwaiting && exam.marksObtained !== undefined && exam.marksObtained !== null
           ? Number(exam.marksObtained)
           : undefined,
       weightagePercent: existing?.weightagePercent,
+      isCompulsory: existing?.isCompulsory,
       examDate: exam.examDate || undefined,
       startTime: exam.startTime || undefined,
       endTime: exam.endTime || undefined,
@@ -541,7 +687,7 @@ export function App() {
         !exam.isResultAwaiting && exam.marksObtained !== undefined && exam.marksObtained !== null
           ? 'declared'
           : 'upcoming',
-      semesterNumber: exam.semesterNumber || 1,
+      semesterNumber: exam.semesterNumber || existing?.semesterNumber || 1,
     });
     setState((prev) => {
       const list = prev.assessments || [];
@@ -553,10 +699,74 @@ export function App() {
     });
   };
 
+  // Helper: mirror AssessmentItem -> Exam (updates source Exam for exitem_, upserts acitem_ otherwise)
+  const syncAssessmentToExam = async (item: AssessmentItem, existingExams: Exam[]) => {
+    if (!currentUser || item.id.startsWith('taskca_')) return;
+    const isFromExams = item.id.startsWith('exitem_');
+    const linkedExamId = isFromExams ? item.id.slice(7) : `acitem_${item.id}`;
+    const existingExam = existingExams.find((e) => e.id === linkedExamId);
+
+    const shouldSyncToExams =
+      isFromExams ||
+      item.category === 'mid' ||
+      item.category === 'end' ||
+      Boolean(item.examDate);
+
+    if (!shouldSyncToExams) {
+      if (existingExam) {
+        await apiDeleteExam(linkedExamId, currentUser.id);
+        setState((prev) => ({
+          ...prev,
+          exams: (prev.exams || []).filter((e) => e.id !== linkedExamId),
+        }));
+      }
+      return;
+    }
+
+    const { examCategory, examType } = mapAssessmentCategoryToExam(item);
+    const hasScore = item.score !== undefined && item.score !== null;
+    const examPayload = {
+      id: linkedExamId,
+      userId: currentUser.id,
+      courseId: item.courseId,
+      title: item.customTitle.trim(),
+      examCategory: existingExam && isFromExams ? (item.category === 'mid' ? 'mtt' : item.category === 'end' ? 'ett' : existingExam.examCategory) : examCategory,
+      examType,
+      examDate: item.examDate || existingExam?.examDate || getLocalDateString(),
+      startTime: item.startTime ?? existingExam?.startTime,
+      endTime: item.endTime ?? existingExam?.endTime,
+      roomOrLab: item.roomOrLab ?? existingExam?.roomOrLab,
+      seatNumber: item.seatNumber ?? existingExam?.seatNumber,
+      session: existingExam?.session || 'morning',
+      maxMarks: Number(item.rawMaxMarks) || existingExam?.maxMarks || 30,
+      marksObtained: hasScore ? Number(item.score) : undefined,
+      isResultAwaiting: !hasScore && item.status === 'completed',
+      syllabusUnits: existingExam?.syllabusUnits,
+      allowedMaterials: existingExam?.allowedMaterials,
+      semesterNumber: item.semesterNumber || existingExam?.semesterNumber || 1,
+      notes: existingExam?.notes,
+    };
+
+    const savedExam = existingExam && isFromExams
+      ? await apiUpdateExam({ ...existingExam, ...examPayload, id: linkedExamId })
+      : await apiAddExam(examPayload);
+
+    setState((prev) => {
+      const list = prev.exams || [];
+      const idx = list.findIndex((e) => e.id === savedExam.id);
+      return {
+        ...prev,
+        exams: idx >= 0 ? list.map((e, i) => (i === idx ? savedExam : e)) : [...list, savedExam],
+      };
+    });
+  };
+
   const removeLinkedAssessment = async (linkedId: string) => {
-    const hasLinked = (state.assessments || []).some((a) => a.id === linkedId);
-    if (!hasLinked) return;
-    await apiDeleteAssessmentItem(linkedId, currentUser?.id);
+    try {
+      await apiDeleteAssessmentItem(linkedId, currentUser?.id);
+    } catch (err) {
+      console.warn('Linked assessment delete skipped/failed:', err);
+    }
     setState((prev) => ({
       ...prev,
       assessments: (prev.assessments || []).filter((a) => a.id !== linkedId),
@@ -564,7 +774,7 @@ export function App() {
   };
 
   // Task Handlers
-  const handleAddTask = async (newTask: Omit<Task, 'id' | 'createdAt' | 'userId'>) => {
+  const handleAddTask = async (newTask: Omit<Task, 'id' | 'createdAt' | 'userId'>): Promise<boolean> => {
     try {
       const activeSem = currentUser.activeSemesterNumber || parseInt(String(currentUser.semester).replace(/\D/g, ''), 10) || 1;
       const created = await apiAddTask({ ...newTask, userId: currentUser.id, semesterNumber: activeSem });
@@ -572,9 +782,12 @@ export function App() {
         ...prev,
         tasks: [created, ...prev.tasks],
       }));
-      await syncTaskCaToAssessment(created, state.assessments || []);
-    } catch (err) {
+      await syncTaskCaToAssessment(created, latestStateRef.current.assessments || []);
+      return true;
+    } catch (err: any) {
       console.error('Error creating task in database:', err);
+      showToast(err?.message || 'Failed to save task.', 'error');
+      return false;
     }
   };
 
@@ -586,12 +799,13 @@ export function App() {
         tasks: prev.tasks.map((t) => (t.id === res.id ? res : t)),
       }));
       if (res.courseId && res.caComponentId?.trim() && res.maxScore) {
-        await syncTaskCaToAssessment(res, state.assessments || []);
+        await syncTaskCaToAssessment(res, latestStateRef.current.assessments || []);
       } else {
         await removeLinkedAssessment(`taskca_${res.id}`);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error updating task in database:', err);
+      showToast(err?.message || 'Failed to update task.', 'error');
     }
   };
 
@@ -603,14 +817,15 @@ export function App() {
         ...prev,
         tasks: prev.tasks.filter((t) => t.id !== taskId),
       }));
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error deleting task in database:', err);
+      showToast(err?.message || 'Failed to delete task.', 'error');
     }
   };
 
   // Exam Handlers
-  const handleAddExam = async (newExam: Omit<Exam, 'id' | 'createdAt'>) => {
-    if (!currentUser) return;
+  const handleAddExam = async (newExam: Omit<Exam, 'id' | 'createdAt'>): Promise<boolean> => {
+    if (!currentUser) return false;
     try {
       const activeSem = currentUser.activeSemesterNumber || parseInt(String(currentUser.semester).replace(/\D/g, ''), 10) || 1;
       const created = await apiAddExam({ ...newExam, userId: currentUser.id, semesterNumber: activeSem });
@@ -618,11 +833,13 @@ export function App() {
         ...prev,
         exams: [...(prev.exams || []), created],
       }));
-      await syncExamToAssessment(created, state.assessments || []);
+      await syncExamToAssessment(created, latestStateRef.current.assessments || []);
       showToast('Assessment scheduled successfully!', 'success');
+      return true;
     } catch (err: any) {
       console.error('Error adding exam:', err);
-      showToast('Failed to schedule exam', 'error');
+      showToast(err?.message || 'Failed to schedule exam', 'error');
+      return false;
     }
   };
 
@@ -634,15 +851,15 @@ export function App() {
         ...prev,
         exams: (prev.exams || []).map((e) => (e.id === updated.id ? updated : e)),
       }));
-      if (updated.courseId) {
-        await syncExamToAssessment(updated, state.assessments || []);
+      if (updated.courseId || updated.id.startsWith('acitem_')) {
+        await syncExamToAssessment(updated, latestStateRef.current.assessments || []);
       } else {
         await removeLinkedAssessment(`exitem_${updated.id}`);
       }
       showToast('Exam updated!', 'info');
     } catch (err: any) {
       console.error('Error updating exam:', err);
-      showToast('Failed to update exam', 'error');
+      showToast(err?.message || 'Failed to update exam', 'error');
     }
   };
 
@@ -650,7 +867,8 @@ export function App() {
     if (!currentUser) return;
     try {
       await apiDeleteExam(examId, currentUser.id);
-      await removeLinkedAssessment(`exitem_${examId}`);
+      const linkedAssessmentId = examId.startsWith('acitem_') ? examId.slice(7) : `exitem_${examId}`;
+      await removeLinkedAssessment(linkedAssessmentId);
       setState((prev) => ({
         ...prev,
         exams: (prev.exams || []).filter((e) => e.id !== examId),
@@ -658,12 +876,12 @@ export function App() {
       showToast('Exam removed', 'info');
     } catch (err: any) {
       console.error('Error deleting exam:', err);
-      showToast('Failed to delete exam', 'error');
+      showToast(err?.message || 'Failed to delete exam', 'error');
     }
   };
 
   // Course Handlers
-  const handleAddCourse = async (newCourse: Omit<Course, 'id' | 'totalClasses' | 'attendedClasses' | 'userId'>) => {
+  const handleAddCourse = async (newCourse: Omit<Course, 'id' | 'totalClasses' | 'attendedClasses' | 'userId'>): Promise<boolean> => {
     try {
       const activeSem = currentUser.activeSemesterNumber || parseInt(String(currentUser.semester).replace(/\D/g, ''), 10) || 1;
       const created = await apiAddCourse({ ...newCourse, userId: currentUser.id, semesterNumber: activeSem });
@@ -671,8 +889,11 @@ export function App() {
         ...prev,
         courses: [...prev.courses, created],
       }));
-    } catch (err) {
+      return true;
+    } catch (err: any) {
       console.error('Error adding course in database:', err);
+      showToast(err?.message || 'Failed to add course.', 'error');
+      return false;
     }
   };
 
@@ -683,8 +904,9 @@ export function App() {
         ...prev,
         courses: prev.courses.map((c) => (c.id === res.id ? res : c)),
       }));
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error updating course in database:', err);
+      showToast(err?.message || 'Failed to update course.', 'error');
     }
   };
 
@@ -701,8 +923,9 @@ export function App() {
         assessmentSchemes: (prev.assessmentSchemes || []).filter((s) => s.courseId !== courseId),
         assessments: (prev.assessments || []).filter((a) => a.courseId !== courseId),
       }));
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error deleting course in database:', err);
+      showToast(err?.message || 'Failed to delete course.', 'error');
     }
   };
 
@@ -711,8 +934,9 @@ export function App() {
     try {
       const res = await apiUpdateProfile(updatedUser);
       setCurrentUser(res);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error updating user profile in database:', err);
+      showToast(err?.message || 'Failed to save user profile.', 'error');
     }
   };
 
@@ -760,7 +984,10 @@ export function App() {
 
   const handleSaveAssessmentScheme = async (scheme: CourseAssessmentScheme) => {
     try {
-      const saved = await apiSaveAssessmentScheme(scheme);
+      const saved = await apiSaveAssessmentScheme({
+        ...scheme,
+        userId: scheme.userId || currentUser?.id || '',
+      });
       setState((prev) => {
         const existing = prev.assessmentSchemes || [];
         const index = existing.findIndex((s) => s.id === saved.id || (s.courseId === saved.courseId && s.semesterNumber === saved.semesterNumber));
@@ -779,7 +1006,10 @@ export function App() {
 
   const handleSaveAssessmentItem = async (item: AssessmentItem) => {
     try {
-      const saved = await apiSaveAssessmentItem(item);
+      const saved = await apiSaveAssessmentItem({
+        ...item,
+        userId: item.userId || currentUser?.id || '',
+      });
       setState((prev) => {
         const existing = prev.assessments || [];
         const index = existing.findIndex((a) => a.id === saved.id);
@@ -788,11 +1018,28 @@ export function App() {
           : [...existing, saved];
         return { ...prev, assessments: updated };
       });
+      if (saved.id.startsWith('taskca_')) {
+        const linkedTask = latestStateRef.current.tasks.find((t) => t.id === saved.id.slice(7));
+        if (linkedTask) {
+          const syncedTask = await apiUpdateTask({
+            ...linkedTask,
+            caComponentId: saved.customTitle,
+            maxScore: saved.rawMaxMarks,
+            scoreObtained: saved.score,
+          });
+          setState((prev) => ({
+            ...prev,
+            tasks: prev.tasks.map((t) => (t.id === syncedTask.id ? syncedTask : t)),
+          }));
+        }
+      } else {
+        await syncAssessmentToExam(saved, latestStateRef.current.exams || []);
+      }
       showToast(`Assessment "${item.customTitle}" recorded.`, 'success');
       return saved;
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to save assessment item', err);
-      showToast('Failed to save assessment item.', 'error');
+      showToast(err?.message || 'Failed to save assessment item.', 'error');
     }
   };
 
@@ -803,10 +1050,37 @@ export function App() {
         ...prev,
         assessments: (prev.assessments || []).filter((a) => a.id !== itemId),
       }));
+
+      if (itemId.startsWith('taskca_')) {
+        const linkedTask = latestStateRef.current.tasks.find((t) => t.id === itemId.slice(7));
+        if (linkedTask) {
+          const clearedTask = await apiUpdateTask({
+            ...linkedTask,
+            caComponentId: undefined,
+            maxScore: undefined,
+            scoreObtained: undefined,
+          });
+          setState((prev) => ({
+            ...prev,
+            tasks: prev.tasks.map((t) => (t.id === clearedTask.id ? clearedTask : t)),
+          }));
+        }
+      } else {
+        const linkedExamId = itemId.startsWith('exitem_') ? itemId.slice(7) : `acitem_${itemId}`;
+        const hasLinkedExam = (latestStateRef.current.exams || []).some((e) => e.id === linkedExamId);
+        if (hasLinkedExam) {
+          await apiDeleteExam(linkedExamId, currentUser?.id);
+          setState((prev) => ({
+            ...prev,
+            exams: (prev.exams || []).filter((e) => e.id !== linkedExamId),
+          }));
+        }
+      }
+
       showToast('Assessment deleted.', 'success');
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to delete assessment item', err);
-      showToast('Failed to delete assessment item.', 'error');
+      showToast(err?.message || 'Failed to delete assessment item.', 'error');
     }
   };
 
@@ -844,7 +1118,7 @@ export function App() {
       if (res.success && res.user && res.data) {
         setCurrentUser(res.user);
         setState(res.data);
-        setSelectedSemesterNumber(null);
+        handleSelectSemesterNumber(null);
         localStorage.setItem(SESSION_KEY, JSON.stringify(res.user));
         showToast(`🎉 Promoted to Semester ${nextSemesterNumber}! Welcome to your new semester.`, 'success');
       }
@@ -875,6 +1149,12 @@ export function App() {
   const handleClearAllData = async () => {
     try {
       await apiWipeData(currentUser.id);
+      handleSelectSemesterNumber(null);
+      try {
+        localStorage.removeItem(`${VIEW_PREF_PREFIX}${currentUser.id}`);
+      } catch {
+        // Ignore storage errors
+      }
       setState((prev) => ({
         ...prev,
         courses: [],
@@ -888,8 +1168,9 @@ export function App() {
         assessments: [],
         activeView: 'dashboard',
       }));
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error wiping student data:', err);
+      showToast(err?.message || 'Failed to erase student data.', 'error');
     }
   };
 
@@ -898,7 +1179,14 @@ export function App() {
     if (!currentUser) return;
     try {
       await apiDeleteAccount(currentUser.id, credential, true);
+      try {
+        localStorage.removeItem(`${VIEW_PREF_PREFIX}${currentUser.id}`);
+        localStorage.removeItem(`${SEM_PREF_PREFIX}${currentUser.id}`);
+      } catch {
+        // Ignore storage errors
+      }
       setSavedProfiles((prev) => prev.filter((p) => p.id !== currentUser.id));
+      setSelectedSemesterNumber(null);
       setCurrentUser(null);
       setState({
         courses: [],
@@ -926,10 +1214,17 @@ export function App() {
     try {
       const isActiveUser = Boolean(currentUser && currentUser.id === userId);
       await apiDeleteAccount(userId, credential, isActiveUser);
+      try {
+        localStorage.removeItem(`${VIEW_PREF_PREFIX}${userId}`);
+        localStorage.removeItem(`${SEM_PREF_PREFIX}${userId}`);
+      } catch {
+        // Ignore storage errors
+      }
       const remainingProfiles = savedProfiles.filter((p) => p.id !== userId);
       setSavedProfiles(remainingProfiles);
 
       if (isActiveUser) {
+        setSelectedSemesterNumber(null);
         if (remainingProfiles.length > 0) {
           const nextUser = remainingProfiles[0];
           const data = await apiFetchStudentData(nextUser.id);
@@ -985,9 +1280,10 @@ export function App() {
   const handleApplyPdfImport = async (
     newCourses: Course[],
     newSlots: TimeSlot[],
-    updatedProfile?: Partial<UserAccount>
-  ) => {
-    if (!currentUser) return;
+    updatedProfile?: Partial<UserAccount>,
+    options?: { replaceExisting?: boolean }
+  ): Promise<boolean> => {
+    if (!currentUser) return false;
 
     const activeSem = currentUser.activeSemesterNumber || parseInt(String(currentUser.semester).replace(/\D/g, ''), 10) || 1;
     const otherCourses = state.courses.filter((c) => (c.semesterNumber || 1) !== activeSem);
@@ -995,7 +1291,9 @@ export function App() {
 
     // Code-based matching to prevent regenerating new IDs & preserving existing attendance records & baselines
     const existingActiveCourses = state.courses.filter((c) => (c.semesterNumber || 1) === activeSem);
+    const existingActiveSlots = state.timeSlots.filter((s) => (s.semesterNumber || 1) === activeSem);
     const existingCourseByCode = new Map(existingActiveCourses.map((c) => [c.code.trim().toUpperCase(), c]));
+    const importedCodeSet = new Set(newCourses.map((c) => c.code.trim().toUpperCase()));
     const idRemap = new Map<string, string>();
 
     const finalizedCourses: Course[] = [];
@@ -1030,6 +1328,15 @@ export function App() {
       }
     }
 
+    const replaceAll = options?.replaceExisting === true;
+    const preservedManualCourses = replaceAll
+      ? []
+      : existingActiveCourses.filter((c) => !importedCodeSet.has(c.code.trim().toUpperCase()));
+    const preservedCourseIds = new Set(preservedManualCourses.map((c) => c.id));
+    const preservedManualSlots = replaceAll
+      ? []
+      : existingActiveSlots.filter((s) => preservedCourseIds.has(s.courseId));
+
     const finalizedSlots: TimeSlot[] = newSlots.map((s) => ({
       ...s,
       courseId: idRemap.get(s.courseId) || s.courseId,
@@ -1038,16 +1345,20 @@ export function App() {
 
     const mergedState: StudentData = {
       ...state,
-      courses: [...otherCourses, ...finalizedCourses],
-      timeSlots: [...otherSlots, ...finalizedSlots],
+      courses: [...otherCourses, ...preservedManualCourses, ...finalizedCourses],
+      timeSlots: [...otherSlots, ...preservedManualSlots, ...finalizedSlots],
     };
 
-    setState(mergedState);
-
     try {
-      await apiRestoreStudentData(currentUser.id, mergedState);
-    } catch (err) {
+      const restored = await apiRestoreStudentData(currentUser.id, mergedState);
+      setState((prev) => ({
+        ...(restored.data || mergedState),
+        activeView: prev.activeView,
+      }));
+    } catch (err: any) {
       console.error('Failed to sync imported PDF timetable to database:', err);
+      showToast(err?.message || 'Failed to save imported timetable to database.', 'error');
+      return false;
     }
 
     if (updatedProfile && Object.keys(updatedProfile).length > 0) {
@@ -1062,6 +1373,7 @@ export function App() {
     }
 
     showToast(`Successfully imported ${newCourses.length} courses & ${newSlots.length} timetable slots for Semester ${activeSem}!`, 'success');
+    return true;
   };
 
   const activeSemesterNumber = currentUser?.activeSemesterNumber || parseInt(String(currentUser?.semester).replace(/\D/g, ''), 10) || 1;
@@ -1073,6 +1385,9 @@ export function App() {
   const viewTasks = state.tasks.filter((t) => (t.semesterNumber || 1) === currentViewSemesterNumber);
   const viewAttendance = state.attendanceRecords.filter((a) => (a.semesterNumber || 1) === currentViewSemesterNumber);
   const viewExams = (state.exams || []).filter((e) => (e.semesterNumber || 1) === currentViewSemesterNumber);
+  const viewHolidays = (state.holidays || []).filter((h) => (h.semesterNumber || 1) === currentViewSemesterNumber);
+  const viewAssessmentSchemes = (state.assessmentSchemes || []).filter((s) => (s.semesterNumber || 1) === currentViewSemesterNumber);
+  const viewAssessments = (state.assessments || []).filter((a) => (a.semesterNumber || 1) === currentViewSemesterNumber);
 
   const viewState: StudentData = {
     ...state,
@@ -1081,6 +1396,9 @@ export function App() {
     tasks: viewTasks,
     attendanceRecords: viewAttendance,
     exams: viewExams,
+    holidays: viewHolidays,
+    assessmentSchemes: viewAssessmentSchemes,
+    assessments: viewAssessments,
   };
 
   return (
@@ -1091,7 +1409,7 @@ export function App() {
         user={currentUser}
         state={state}
         selectedSemesterNumber={currentViewSemesterNumber}
-        onSelectSemester={(semNum) => setSelectedSemesterNumber(semNum === activeSemesterNumber ? null : semNum)}
+        onSelectSemester={(semNum) => handleSelectSemesterNumber(semNum === activeSemesterNumber ? null : semNum)}
         onOpenVault={() => setShowVaultModal(true)}
         onOpenPromoteModal={() => setShowPromoteModal(true)}
         onViewChange={handleViewChange}
@@ -1135,7 +1453,7 @@ export function App() {
             </div>
 
             <button
-              onClick={() => setSelectedSemesterNumber(null)}
+              onClick={() => handleSelectSemesterNumber(null)}
               className="px-4 py-2 rounded-xl text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 shadow-md transition-all shrink-0 flex items-center gap-1.5"
             >
               <span>← Return to Active Semester ({activeSemesterNumber})</span>
@@ -1480,7 +1798,7 @@ export function App() {
             onClose={() => setShowExportModal(false)}
             onRestoreState={(restored) => {
               setState(restored);
-              setSelectedSemesterNumber(null);
+              handleSelectSemesterNumber(null);
               if (currentUser) {
                 const updatedUser: UserAccount = {
                   ...currentUser,
@@ -1540,7 +1858,7 @@ export function App() {
             user={currentUser}
             state={state}
             onClose={() => setShowVaultModal(false)}
-            onSelectSemesterForViewing={(semNum) => setSelectedSemesterNumber(semNum === activeSemesterNumber ? null : semNum)}
+            onSelectSemesterForViewing={(semNum) => handleSelectSemesterNumber(semNum === activeSemesterNumber ? null : semNum)}
             onUpdateSemesters={handleUpdateSemesters}
             onOpenPromoteModal={() => setShowPromoteModal(true)}
           />

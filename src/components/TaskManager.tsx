@@ -23,6 +23,7 @@ import {
   Award
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
+import { useConfirm } from './ConfirmDialog';
 
 interface TaskManagerProps {
   state: StudentData;
@@ -38,6 +39,7 @@ export function TaskManager({
   onDeleteTask,
   onOpenAddModal,
 }: TaskManagerProps) {
+  const { confirm } = useConfirm();
   const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
   const [filterCourse, setFilterCourse] = useState<string>('all');
   const [filterPriority, setFilterPriority] = useState<string>('all');
@@ -721,8 +723,13 @@ export function TaskManager({
               <div className="flex items-center justify-between pt-3 border-t border-white/10">
                 <button
                   type="button"
-                  onClick={() => {
-                    if (window.confirm(`Delete task "${editingTask.title}"?`)) {
+                  onClick={async () => {
+                    const ok = await confirm({
+                      title: 'Delete Task?',
+                      message: `Delete task "${editingTask.title}"?`,
+                      confirmLabel: 'Delete',
+                    });
+                    if (ok) {
                       onDeleteTask(editingTask.id);
                       setEditingTask(null);
                     }

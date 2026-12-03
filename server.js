@@ -326,6 +326,7 @@ try {
 ensureColumn('users', 'require_pin_on_switch', 'INTEGER DEFAULT 0');
 ensureColumn('users', 'target_cgpa', 'REAL DEFAULT 8.5');
 ensureColumn('users', 'grading_scale', "TEXT DEFAULT '10-point'");
+ensureColumn('users', 'roll_number', 'TEXT');
 ensureColumn('course_assessment_schemes', 'ca_weight_mode', "TEXT DEFAULT 'equal'");
 ensureColumn('course_assessment_schemes', 'mtt_weight_mode', "TEXT DEFAULT 'equal'");
 ensureColumn('course_assessment_schemes', 'ett_weight_mode', "TEXT DEFAULT 'equal'");
@@ -540,7 +541,7 @@ function fetchFullStudentData(userId, defaultTheme = 'dark-slate') {
   `).all(userId);
 
   const timeSlotsRaw = db.prepare(`
-    SELECT id, course_id as courseId, day_of_week as day,
+    SELECT id, user_id as userId, course_id as courseId, day_of_week as day,
            start_time as startTime, end_time as endTime, room,
            slot_type as type, notes, meeting_link as meetingLink,
            COALESCE(recurrence, 'all') as recurrence,
@@ -560,7 +561,7 @@ function fetchFullStudentData(userId, defaultTheme = 'dark-slate') {
   }));
 
   const tasksRaw = db.prepare(`
-    SELECT id, course_id as courseId, title, description,
+    SELECT id, user_id as userId, course_id as courseId, title, description,
            due_date as dueDate, due_time as dueTime, priority, status,
            category, submission_url as submissionUrl,
            ca_component_id as caComponentId, score_obtained as scoreObtained, max_score as maxScore,
@@ -593,7 +594,7 @@ function fetchFullStudentData(userId, defaultTheme = 'dark-slate') {
   }));
 
   const attendanceRecords = db.prepare(`
-    SELECT id, course_id as courseId, log_date as date, status, note, document_ref as documentRef,
+    SELECT id, user_id as userId, course_id as courseId, log_date as date, status, note, document_ref as documentRef,
            time_slot_id as slotId,
            COALESCE(periods_count, 1) as periodsCount,
            COALESCE(semester_number, 1) as semesterNumber
@@ -602,8 +603,48 @@ function fetchFullStudentData(userId, defaultTheme = 'dark-slate') {
     ORDER BY created_at DESC
   `).all(userId);
 
-  const userRow = db.prepare('SELECT active_semester_number, semester FROM users WHERE id = ?').get(userId);
+  const userRow = db.prepare(`
+    SELECT id, full_name, email, username, pin, password_hash, country, college_name,
+           branch, degree_type, semester, total_semesters, active_semester_number,
+           admission_type, semester_start_date, classes_end_date, student_batch,
+           excused_policy, initial_attendance_pct, college_min_attendance,
+           personal_attendance_goal, target_attendance_percentage,
+           target_cgpa, grading_scale, roll_number, theme_preference
+    FROM users WHERE id = ?
+  `).get(userId);
   const activeSemesterNumber = userRow?.active_semester_number || 1;
+  const profile = userRow
+    ? {
+        id: userRow.id,
+        name: userRow.full_name,
+        email: userRow.email || undefined,
+        username: userRow.username || undefined,
+        pin: userRow.pin || undefined,
+        hasPassword: Boolean(userRow.password_hash),
+        requirePinOnSwitch: Boolean(userRow.pin),
+        country: userRow.country,
+        collegeName: userRow.college_name,
+        branch: userRow.branch,
+        degreeType: userRow.degree_type,
+        semester: userRow.semester || `Semester ${activeSemesterNumber}`,
+        totalSemesters: userRow.total_semesters || 8,
+        admissionType: userRow.admission_type || 'fresh',
+        activeSemesterNumber,
+        semesterStartDate: userRow.semester_start_date || undefined,
+        classesEndDate: userRow.classes_end_date || undefined,
+        studentBatch: userRow.student_batch || undefined,
+        excusedPolicy: userRow.excused_policy || 'exemption',
+        initialAttendancePct: userRow.initial_attendance_pct != null ? Number(userRow.initial_attendance_pct) : undefined,
+        collegeMinAttendance: Number(userRow.college_min_attendance || userRow.target_attendance_percentage || 75),
+        personalGoalAttendance: Number(userRow.personal_attendance_goal || userRow.college_min_attendance || 75),
+        targetAttendance: Number(userRow.college_min_attendance || 75),
+        targetCgpa: userRow.target_cgpa != null ? Number(userRow.target_cgpa) : undefined,
+        gradingScale: userRow.grading_scale || undefined,
+        rollNumber: userRow.roll_number || undefined,
+        theme: userRow.theme_preference || defaultTheme,
+        storageMode: 'sqlite',
+      }
+    : undefined;
 
   let semesters = db.prepare(`
     SELECT id, user_id as userId, semester_number as semesterNumber,
@@ -755,6 +796,7 @@ function fetchFullStudentData(userId, defaultTheme = 'dark-slate') {
   }
 
   return {
+    profile,
     courses,
     timeSlots,
     tasks,
@@ -978,25 +1020,61 @@ app.post('/api/auth/register', async (req, res) => {
         if (Array.isArray(conductedExams) && conductedExams.length > 0) {
           const insertExam = db.prepare(`
             INSERT INTO exams (
-              id, user_id, title, exam_category, exam_type, exam_date,
+              id, user_id, course_id, title, exam_category, exam_type, exam_date,
               max_marks, marks_obtained, is_result_awaiting, semester_number, notes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Conducted prior to onboarding')
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Conducted prior to onboarding')
+          `);
+          const insertAssess = db.prepare(`
+            INSERT INTO assessment_items (
+              id, user_id, course_id, category, custom_title, component_tag,
+              raw_max_marks, score, weightage_percent, is_compulsory, is_dropped,
+              exam_date, status, semester_number
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)
           `);
           for (const e of conductedExams) {
             if (!e || !e.title) continue;
             const isAwaiting = Boolean(e.isResultAwaiting);
+            const examId = crypto.randomUUID();
+            const examCat = e.examCategory || 'mtt';
+            const examTyp = e.examType || 'theory';
+            const examDateVal = e.examDate || new Date().toISOString().split('T')[0];
+            const maxM = e.maxMarks != null ? Number(e.maxMarks) : null;
+            const obtM = !isAwaiting && e.marksObtained != null ? Number(e.marksObtained) : null;
             insertExam.run(
-              crypto.randomUUID(),
+              examId,
               userId,
+              e.courseId || null,
               e.title.trim(),
-              e.examCategory || 'mtt',
-              e.examType || 'theory',
-              e.examDate || new Date().toISOString().split('T')[0],
-              e.maxMarks != null ? Number(e.maxMarks) : null,
-              !isAwaiting && e.marksObtained != null ? Number(e.marksObtained) : null,
+              examCat,
+              examTyp,
+              examDateVal,
+              maxM,
+              obtM,
               isAwaiting ? 1 : 0,
               activeSemNumber
             );
+            if (e.courseId) {
+              const assessCat = examCat === 'ett' ? 'end' : examCat === 'mtt' ? 'mid' : 'continuous';
+              const compTag = examTyp === 'practical' || examCat === 'viva'
+                ? (examCat === 'viva' ? 'viva' : 'practical')
+                : examCat === 'project'
+                ? 'project'
+                : 'theory';
+              insertAssess.run(
+                `exitem_${examId}`,
+                userId,
+                e.courseId,
+                assessCat,
+                e.title.trim(),
+                compTag,
+                maxM ?? 30,
+                obtM,
+                assessCat === 'continuous' ? 12.5 : null,
+                examDateVal,
+                !isAwaiting && obtM != null ? 'declared' : 'completed',
+                activeSemNumber
+              );
+            }
           }
         }
       }
@@ -1461,7 +1539,7 @@ app.post('/api/courses', requireAuth, (req, res) => {
     );
 
     const created = db.prepare(`
-      SELECT id, code, name, professor, default_room as defaultRoom, color_hex as color,
+      SELECT id, user_id as userId, code, name, professor, default_room as defaultRoom, color_hex as color,
              credits, attendance_goal as attendanceGoal, total_classes_held as totalClasses,
              attended_classes as attendedClasses,
              COALESCE(baseline_classes_held, 0) as baselineClassesHeld,
@@ -1558,7 +1636,7 @@ app.put('/api/courses/:id', requireAuth, (req, res) => {
     );
 
     const updated = db.prepare(`
-      SELECT id, code, name, professor, default_room as defaultRoom, color_hex as color,
+      SELECT id, user_id as userId, code, name, professor, default_room as defaultRoom, color_hex as color,
              credits, attendance_goal as attendanceGoal, total_classes_held as totalClasses,
              attended_classes as attendedClasses,
              COALESCE(baseline_classes_held, 0) as baselineClassesHeld,
@@ -1926,7 +2004,7 @@ app.post('/api/slots', requireAuth, (req, res) => {
     );
 
     const created = db.prepare(`
-      SELECT id, course_id as courseId, day_of_week as day,
+      SELECT id, user_id as userId, course_id as courseId, day_of_week as day,
              start_time as startTime, end_time as endTime, room,
              slot_type as type, notes,
              COALESCE(recurrence, 'all') as recurrence,
@@ -1989,7 +2067,7 @@ app.put('/api/slots/:id', requireAuth, (req, res) => {
     );
 
     const updated = db.prepare(`
-      SELECT id, course_id as courseId, day_of_week as day,
+      SELECT id, user_id as userId, course_id as courseId, day_of_week as day,
              start_time as startTime, end_time as endTime, room,
              slot_type as type, notes,
              COALESCE(recurrence, 'all') as recurrence,
@@ -2071,7 +2149,7 @@ app.post('/api/tasks', requireAuth, (req, res) => {
     const createdSubtasks = insertTx();
 
     const createdTask = db.prepare(`
-      SELECT id, course_id as courseId, title, description,
+      SELECT id, user_id as userId, course_id as courseId, title, description,
              due_date as dueDate, due_time as dueTime, priority, status,
              category, submission_url as submissionUrl,
              ca_component_id as caComponentId, score_obtained as scoreObtained, max_score as maxScore,
@@ -2146,7 +2224,7 @@ app.put('/api/tasks/:id', requireAuth, (req, res) => {
     updateTx();
 
     const updatedTask = db.prepare(`
-      SELECT id, course_id as courseId, title, description,
+      SELECT id, user_id as userId, course_id as courseId, title, description,
              due_date as dueDate, due_time as dueTime, priority, status,
              category, submission_url as submissionUrl,
              ca_component_id as caComponentId, score_obtained as scoreObtained, max_score as maxScore,
@@ -2427,10 +2505,11 @@ app.get('/api/exams/:userId', requireAuth, (req, res) => {
   }
 });
 
-// Add Exam
+// Add Exam (supports optional deterministic id + upsert for Academics <-> Exams sync)
 app.post('/api/exams', requireAuth, (req, res) => {
   try {
     const {
+      id,
       userId,
       courseId,
       title,
@@ -2454,14 +2533,22 @@ app.post('/api/exams', requireAuth, (req, res) => {
       notes,
     } = req.body;
 
-    const effectiveUserId = req.user.id || userId;
+    if (userId && userId !== req.user.id) {
+      return res.status(403).json({ error: 'Forbidden: Session user mismatch.' });
+    }
+    const effectiveUserId = req.user.id;
     const userRow = db.prepare('SELECT active_semester_number FROM users WHERE id = ?').get(effectiveUserId);
     const semNumber = Number(semesterNumber) || userRow?.active_semester_number || 1;
-    const examId = crypto.randomUUID();
+    const examId = id && typeof id === 'string' && id.length > 5 ? id : crypto.randomUUID();
+
+    const conflictRow = db.prepare('SELECT user_id FROM exams WHERE id = ?').get(examId);
+    if (conflictRow && conflictRow.user_id !== effectiveUserId) {
+      return res.status(403).json({ error: 'Forbidden: Exam ID belongs to another account.' });
+    }
 
     const finalCategory = examCategory || category || 'mtt';
     const finalType = examType || type || 'theory';
-    const finalDate = examDate || date;
+    const finalDate = examDate || date || new Date().toISOString().split('T')[0];
     const syllabusJson = Array.isArray(syllabusUnits) ? JSON.stringify(syllabusUnits) : null;
     const allowedJson = Array.isArray(allowedMaterials) ? JSON.stringify(allowedMaterials) : null;
     const awaitingFlag = isResultAwaiting ? 1 : 0;
@@ -2472,11 +2559,29 @@ app.post('/api/exams', requireAuth, (req, res) => {
         start_time, end_time, room_or_lab, seat_number, session, max_marks, marks_obtained,
         is_result_awaiting, syllabus_units, allowed_materials, semester_number, notes
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        course_id = excluded.course_id,
+        title = excluded.title,
+        exam_category = excluded.exam_category,
+        exam_type = excluded.exam_type,
+        exam_date = excluded.exam_date,
+        start_time = excluded.start_time,
+        end_time = excluded.end_time,
+        room_or_lab = excluded.room_or_lab,
+        seat_number = excluded.seat_number,
+        session = excluded.session,
+        max_marks = excluded.max_marks,
+        marks_obtained = excluded.marks_obtained,
+        is_result_awaiting = excluded.is_result_awaiting,
+        syllabus_units = COALESCE(excluded.syllabus_units, exams.syllabus_units),
+        allowed_materials = COALESCE(excluded.allowed_materials, exams.allowed_materials),
+        semester_number = excluded.semester_number,
+        notes = COALESCE(excluded.notes, exams.notes)
     `).run(
       examId,
       effectiveUserId,
       courseId || null,
-      title.trim(),
+      (title || 'Examination').trim(),
       finalCategory,
       finalType,
       finalDate,
@@ -2485,8 +2590,8 @@ app.post('/api/exams', requireAuth, (req, res) => {
       roomOrLab || null,
       seatNumber || null,
       session || 'morning',
-      maxMarks !== undefined && maxMarks !== '' ? Number(maxMarks) : null,
-      !awaitingFlag && marksObtained !== undefined && marksObtained !== '' ? Number(marksObtained) : null,
+      maxMarks !== undefined && maxMarks !== '' && maxMarks !== null ? Number(maxMarks) : null,
+      !awaitingFlag && marksObtained !== undefined && marksObtained !== '' && marksObtained !== null ? Number(marksObtained) : null,
       awaitingFlag,
       syllabusJson,
       allowedJson,
@@ -2871,6 +2976,7 @@ app.put('/api/users/profile', requireAuth, (req, res) => {
       name,
       username,
       pin,
+      rollNumber,
       collegeName,
       branch,
       degreeType,
@@ -2904,6 +3010,7 @@ app.put('/api/users/profile', requireAuth, (req, res) => {
       SET full_name = COALESCE(?, full_name),
           username = ?,
           pin = ?,
+          roll_number = ?,
           college_name = COALESCE(?, college_name),
           branch = COALESCE(?, branch),
           degree_type = COALESCE(?, degree_type),
@@ -2921,6 +3028,7 @@ app.put('/api/users/profile', requireAuth, (req, res) => {
       name || null,
       username !== undefined ? (username ? username.trim() : null) : existing.username,
       pin !== undefined ? (pin ? pin.trim() : null) : existing.pin,
+      rollNumber !== undefined ? (rollNumber ? rollNumber.trim() : null) : existing.roll_number,
       collegeName || null,
       branch || null,
       degreeType || null,
@@ -2942,7 +3050,8 @@ app.put('/api/users/profile', requireAuth, (req, res) => {
              branch, degree_type as degreeType, semester, total_semesters as totalSemesters,
              active_semester_number as activeSemesterNumber, admission_type as admissionType,
              semester_start_date as semesterStartDate, classes_end_date as classesEndDate,
-             student_batch as studentBatch,
+             student_batch as studentBatch, roll_number as rollNumber,
+             target_cgpa as targetCgpa, grading_scale as gradingScale,
              excused_policy as excusedPolicy, initial_attendance_pct as initialAttendancePct,
              college_min_attendance as collegeMinAttendance,
              personal_attendance_goal as personalGoalAttendance, theme_preference as theme
@@ -3386,6 +3495,20 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
         }
       }
 
+      // Pre-allocate standalone assessment IDs so acitem_* exams preserve 1:1 link
+      const assessmentIdMap = new Map();
+      if (Array.isArray(data.assessments)) {
+        for (const item of data.assessments) {
+          if (
+            typeof item.id === 'string' &&
+            !item.id.startsWith('exitem_') &&
+            !item.id.startsWith('taskca_')
+          ) {
+            assessmentIdMap.set(item.id, crypto.randomUUID());
+          }
+        }
+      }
+
       // 7. Insert Exams
       const examIdMap = new Map();
       if (Array.isArray(data.exams) && data.exams.length > 0) {
@@ -3399,7 +3522,11 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
 
         for (const ex of data.exams) {
           const targetCourseId = ex.courseId ? courseIdMap.get(ex.courseId) || null : null;
-          const exId = crypto.randomUUID();
+          let exId = crypto.randomUUID();
+          if (typeof ex.id === 'string' && ex.id.startsWith('acitem_')) {
+            const mappedAssess = assessmentIdMap.get(ex.id.slice(7));
+            if (mappedAssess) exId = `acitem_${mappedAssess}`;
+          }
           if (ex.id) examIdMap.set(ex.id, exId);
           insertEx.run(
             exId,
@@ -3432,6 +3559,7 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         `);
         for (const h of data.holidays) {
+          if (!h.startDate || !h.endDate) continue;
           insertHoliday.run(
             crypto.randomUUID(),
             userId,
@@ -3453,6 +3581,7 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
           ) VALUES (?, ?, ?, ?, ?)
         `);
         for (const o of data.scheduleOverrides) {
+          if (!o.date || !o.runDaySchedule) continue;
           insertOverride.run(
             crypto.randomUUID(),
             userId,
@@ -3516,7 +3645,7 @@ app.post('/api/data/restore', requireAuth, (req, res) => {
             item.weightagePercent !== undefined && item.weightagePercent !== null
               ? Number(item.weightagePercent)
               : (item.category === 'continuous' || !item.category ? 12.5 : null);
-          let remappedId = crypto.randomUUID();
+          let remappedId = (item.id && assessmentIdMap.get(item.id)) || crypto.randomUUID();
           if (typeof item.id === 'string' && item.id.startsWith('exitem_')) {
             const mappedExam = examIdMap.get(item.id.slice(7));
             if (mappedExam) remappedId = `exitem_${mappedExam}`;

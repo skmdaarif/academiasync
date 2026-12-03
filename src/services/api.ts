@@ -67,6 +67,29 @@ const API_BASE = '/api';
 const TOKEN_KEY = 'academiasync_auth_token';
 const LOCAL_STORAGE_DATA_PREFIX = 'academiasync_local_data_';
 const LOCAL_USERS_KEY = 'academiasync_local_users_v2';
+const ACTIVE_USER_SESSION_KEY = 'academiasync_active_user_v3';
+
+function getActiveSessionUserId(fallback: string = 'local_user'): string {
+  try {
+    if (typeof window !== 'undefined') {
+      const raw = localStorage.getItem(ACTIVE_USER_SESSION_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed?.id && typeof parsed.id === 'string') return parsed.id;
+    }
+  } catch {
+    // Ignore parse error
+  }
+  return fallback;
+}
+
+async function buildServerRejectionError(res: Response, defaultMsg: string): Promise<Error> {
+  const errJson = await res.json().catch(() => ({}));
+  const err = new Error(errJson.error || `${defaultMsg} (HTTP ${res.status})`);
+  (err as any).status = res.status;
+  (err as any).isServerRejection = true;
+  (err as any).isAuthError = res.status === 401 || res.status === 403;
+  return err;
+}
 
 export function getAuthToken(): string | null {
   try {
@@ -251,19 +274,20 @@ export async function apiRegister(payload: RegisterPayload): Promise<{ success: 
       await nativeSaveUser(newUserWithHash);
       const { passwordHash: _omitted, ...safeUser } = newUserWithHash;
 
-      if (payload.backfilledSemesters && payload.backfilledSemesters.length > 0) {
-        await nativeBackfillSemesters(localId, payload.backfilledSemesters);
-      } else {
-        await nativeBackfillSemesters(localId, [{
-          id: `sem_${Date.now()}_${parsedSem}`,
-          userId: localId,
-          semesterNumber: parsedSem,
-          title: payload.semester || `Semester ${parsedSem}`,
-          status: 'active',
-          creditsEarned: 0,
-          startDate: getLocalDateString(),
-        }]);
-      }
+      const activeSemRecord: AcademicSemester = {
+        id: `sem_${Date.now()}_${parsedSem}`,
+        userId: localId,
+        semesterNumber: parsedSem,
+        title: payload.semester || `Semester ${parsedSem}`,
+        status: 'active',
+        creditsEarned: 0,
+        startDate: payload.semesterStartDate || getLocalDateString(),
+      };
+      const semestersToSave =
+        payload.backfilledSemesters && payload.backfilledSemesters.length > 0
+          ? [...payload.backfilledSemesters.filter((s) => s.semesterNumber !== parsedSem), activeSemRecord]
+          : [activeSemRecord];
+      await nativeBackfillSemesters(localId, semestersToSave);
 
       if (payload.midSemCatchup) {
         await nativeApplyMidSemCatchup(localId, payload.midSemCatchup);
@@ -399,15 +423,21 @@ export async function apiRegister(payload: RegisterPayload): Promise<{ success: 
     }
     if (payload.midSemCatchup.conductedExams?.length) {
       if (!blankData.exams) blankData.exams = [];
+      if (!blankData.assessments) blankData.assessments = [];
       for (const e of payload.midSemCatchup.conductedExams) {
         const isAwaiting = Boolean(e.isResultAwaiting);
+        const examId = `ex_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+        const examDateVal = e.examDate || getLocalDateString();
+        const examCat = e.examCategory || 'mtt';
+        const examTyp = e.examType || 'theory';
         blankData.exams.push({
-          id: `ex_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+          id: examId,
           userId: localId,
+          courseId: e.courseId || undefined,
           title: e.title.trim(),
-          examCategory: e.examCategory || 'mtt',
-          examType: e.examType || 'theory',
-          examDate: e.examDate || getLocalDateString(),
+          examCategory: examCat,
+          examType: examTyp,
+          examDate: examDateVal,
           maxMarks: e.maxMarks,
           marksObtained: !isAwaiting ? e.marksObtained : undefined,
           isResultAwaiting: isAwaiting,
@@ -415,6 +445,30 @@ export async function apiRegister(payload: RegisterPayload): Promise<{ success: 
           notes: 'Conducted prior to onboarding',
           createdAt: new Date().toISOString(),
         });
+        if (e.courseId) {
+          const assessCat = examCat === 'ett' ? 'end' : examCat === 'mtt' ? 'mid' : 'continuous';
+          const compTag =
+            examTyp === 'practical' || examCat === 'viva'
+              ? (examCat === 'viva' ? 'viva' : 'practical')
+              : examCat === 'project'
+              ? 'project'
+              : 'theory';
+          blankData.assessments.push({
+            id: `exitem_${examId}`,
+            userId: localId,
+            courseId: e.courseId,
+            category: assessCat,
+            customTitle: e.title.trim(),
+            componentTag: compTag,
+            rawMaxMarks: e.maxMarks ?? 30,
+            score: !isAwaiting ? e.marksObtained : undefined,
+            weightagePercent: assessCat === 'continuous' ? 12.5 : undefined,
+            examDate: examDateVal,
+            status: !isAwaiting && e.marksObtained !== undefined ? 'declared' : 'completed',
+            semesterNumber: parsedSem,
+            createdAt: new Date().toISOString(),
+          });
+        }
       }
     }
   }
@@ -439,24 +493,34 @@ export async function apiLogin(identifier: string, password: string, staySignedI
       const users = await nativeGetUsers();
       // Case-sensitive exact match on username, or case-insensitive match on legacy email:
       const matched = users.find((u) => u.username === raw || (u.email && u.email.toLowerCase() === normalizedLower));
-      if (matched) {
-        if (matched.hasPassword) {
-          const check = await nativeVerifyUserCredential(matched.id, { password });
-          if (!check.success) {
-            return { success: false, error: 'Incorrect password. Please try again.', mode: 'sqlite' };
-          }
-        }
-        matched.staySignedIn = staySignedIn ?? true;
-        const data = await nativeFetchStudentData(matched.id);
+      if (!matched) {
         return {
-          success: true,
-          user: matched,
-          data,
+          success: false,
+          error: 'Account not found in local database. Please create an account or check your username.',
           mode: 'sqlite',
         };
       }
-    } catch (err) {
-      console.warn('Native login check failed, falling back:', err);
+      if (matched.hasPassword) {
+        const check = await nativeVerifyUserCredential(matched.id, { password });
+        if (!check.success) {
+          return { success: false, error: 'Incorrect password. Please try again.', mode: 'sqlite' };
+        }
+      }
+      matched.staySignedIn = staySignedIn ?? true;
+      const data = await nativeFetchStudentData(matched.id);
+      return {
+        success: true,
+        user: matched,
+        data,
+        mode: 'sqlite',
+      };
+    } catch (err: any) {
+      console.error('Native login error:', err);
+      return {
+        success: false,
+        error: err?.message || 'Failed to read local SQLite account database.',
+        mode: 'sqlite',
+      };
     }
   }
 
@@ -509,24 +573,34 @@ export async function apiLogin(identifier: string, password: string, staySignedI
 
 export async function apiGetSavedProfiles(): Promise<UserAccount[]> {
   if (isNativeApp()) {
-    try {
-      const nativeUsers = await nativeGetUsers();
-      if (nativeUsers && nativeUsers.length > 0) return nativeUsers;
-    } catch (e) {
-      console.warn('Failed to load native users for profile switching:', e);
-    }
+    return await nativeGetUsers();
   }
   return getLocalUsers();
 }
 
+export async function apiSeedDemoUser(demoUser: UserAccount, demoData: StudentData): Promise<StudentData> {
+  if (isNativeApp()) {
+    await nativeSaveUser({ ...demoUser, storageMode: 'sqlite' });
+    const existing = await nativeFetchStudentData(demoUser.id);
+    if (existing.courses.length === 0 && (!existing.semesters || existing.semesters.length === 0)) {
+      await nativeRestoreStudentData(demoUser.id, demoData, true);
+      return await nativeFetchStudentData(demoUser.id);
+    }
+    return existing;
+  }
+
+  saveLocalUser(demoUser);
+  const existingLocal = getLocalStudentData(demoUser.id);
+  if (existingLocal.courses.length === 0) {
+    saveLocalStudentData(demoUser.id, demoData);
+    return demoData;
+  }
+  return existingLocal;
+}
+
 export async function apiFetchStudentData(userId: string): Promise<StudentData> {
   if (isNativeApp()) {
-    try {
-      const data = await nativeFetchStudentData(userId);
-      if (data) return data;
-    } catch (e) {
-      console.warn('Native SQLite fetch failed, falling back to local storage:', e);
-    }
+    return await nativeFetchStudentData(userId);
   }
 
   try {
@@ -534,19 +608,19 @@ export async function apiFetchStudentData(userId: string): Promise<StudentData> 
       headers: getAuthHeaders(),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    if (res.status === 401 || res.status === 403) {
+      throw await buildServerRejectionError(res, 'Session expired or unauthorized');
+    }
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
   return getLocalStudentData(userId);
 }
 
 export async function apiAddCourse(course: Omit<Course, 'id' | 'totalClasses' | 'attendedClasses'>): Promise<Course> {
   if (isNativeApp()) {
-    try {
-      return await nativeAddCourse(course);
-    } catch (e) {
-      console.warn('Native addCourse failed, falling back:', e);
-    }
+    return await nativeAddCourse(course);
   }
 
   try {
@@ -556,14 +630,17 @@ export async function apiAddCourse(course: Omit<Course, 'id' | 'totalClasses' | 
       body: JSON.stringify(course),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to add course');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
-  const userId = course.userId || 'local_user';
+  const userId = course.userId || getActiveSessionUserId();
   const data = getLocalStudentData(userId);
   const newCourse: Course = {
     ...course,
+    userId,
     id: `c_${Date.now()}`,
     semesterNumber: course.semesterNumber || data.activeSemesterNumber || 1,
     totalClasses: 0,
@@ -579,11 +656,7 @@ export async function apiAddCourse(course: Omit<Course, 'id' | 'totalClasses' | 
 
 export async function apiUpdateCourse(course: Course): Promise<Course> {
   if (isNativeApp()) {
-    try {
-      return await nativeUpdateCourse(course);
-    } catch (e) {
-      console.warn('Native updateCourse failed, falling back:', e);
-    }
+    return await nativeUpdateCourse(course);
   }
 
   try {
@@ -593,26 +666,25 @@ export async function apiUpdateCourse(course: Course): Promise<Course> {
       body: JSON.stringify(course),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to update course');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
-  const userId = course.userId || 'local_user';
+  const userId = course.userId || getActiveSessionUserId();
   const data = getLocalStudentData(userId);
-  data.courses = data.courses.map((c) => (c.id === course.id ? course : c));
+  data.courses = data.courses.map((c) => (c.id === course.id ? { ...course, userId } : c));
   if (!data.exams) data.exams = [];
   saveLocalStudentData(userId, data);
-  return course;
+  return { ...course, userId };
 }
 
-export async function apiDeleteCourse(courseId: string, userId: string = 'local_user'): Promise<void> {
+export async function apiDeleteCourse(courseId: string, userId?: string): Promise<void> {
+  const effectiveUserId = userId || getActiveSessionUserId();
   if (isNativeApp()) {
-    try {
-      await nativeDeleteCourse(courseId);
-      return;
-    } catch (e) {
-      console.warn('Native deleteCourse failed, falling back:', e);
-    }
+    await nativeDeleteCourse(courseId);
+    return;
   }
 
   try {
@@ -621,11 +693,13 @@ export async function apiDeleteCourse(courseId: string, userId: string = 'local_
       headers: getAuthHeaders(),
     });
     if (res.ok) return;
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to delete course');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
-  const data = getLocalStudentData(userId);
+  const data = getLocalStudentData(effectiveUserId);
   data.courses = data.courses.filter((c) => c.id !== courseId);
   data.timeSlots = data.timeSlots.filter((s) => s.courseId !== courseId);
   data.attendanceRecords = data.attendanceRecords.filter((a) => a.courseId !== courseId);
@@ -638,16 +712,12 @@ export async function apiDeleteCourse(courseId: string, userId: string = 'local_
   if (data.assessments) {
     data.assessments = data.assessments.filter((a) => a.courseId !== courseId);
   }
-  saveLocalStudentData(userId, data);
+  saveLocalStudentData(effectiveUserId, data);
 }
 
 export async function apiAddSlot(slot: Omit<TimeSlot, 'id'>): Promise<TimeSlot> {
   if (isNativeApp()) {
-    try {
-      return await nativeAddTimeSlot(slot);
-    } catch (e) {
-      console.warn('Native addSlot failed, falling back:', e);
-    }
+    return await nativeAddTimeSlot(slot);
   }
 
   try {
@@ -657,14 +727,17 @@ export async function apiAddSlot(slot: Omit<TimeSlot, 'id'>): Promise<TimeSlot> 
       body: JSON.stringify(slot),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to add slot');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
-  const userId = slot.userId || 'local_user';
+  const userId = slot.userId || getActiveSessionUserId();
   const data = getLocalStudentData(userId);
   const newSlot: TimeSlot = {
     ...slot,
+    userId,
     id: `s_${Date.now()}`,
     semesterNumber: slot.semesterNumber || data.activeSemesterNumber || 1,
   };
@@ -676,11 +749,7 @@ export async function apiAddSlot(slot: Omit<TimeSlot, 'id'>): Promise<TimeSlot> 
 
 export async function apiUpdateSlot(slot: TimeSlot): Promise<TimeSlot> {
   if (isNativeApp()) {
-    try {
-      return await nativeUpdateTimeSlot(slot);
-    } catch (e) {
-      console.warn('Native updateSlot failed, falling back:', e);
-    }
+    return await nativeUpdateTimeSlot(slot);
   }
 
   try {
@@ -690,26 +759,25 @@ export async function apiUpdateSlot(slot: TimeSlot): Promise<TimeSlot> {
       body: JSON.stringify(slot),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to update slot');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
-  const userId = slot.userId || 'local_user';
+  const userId = slot.userId || getActiveSessionUserId();
   const data = getLocalStudentData(userId);
-  data.timeSlots = data.timeSlots.map((s) => (s.id === slot.id ? slot : s));
+  data.timeSlots = data.timeSlots.map((s) => (s.id === slot.id ? { ...slot, userId } : s));
   if (!data.exams) data.exams = [];
   saveLocalStudentData(userId, data);
-  return slot;
+  return { ...slot, userId };
 }
 
-export async function apiDeleteSlot(slotId: string, userId: string = 'local_user'): Promise<void> {
+export async function apiDeleteSlot(slotId: string, userId?: string): Promise<void> {
+  const effectiveUserId = userId || getActiveSessionUserId();
   if (isNativeApp()) {
-    try {
-      await nativeDeleteTimeSlot(slotId);
-      return;
-    } catch (e) {
-      console.warn('Native deleteSlot failed, falling back:', e);
-    }
+    await nativeDeleteTimeSlot(slotId);
+    return;
   }
 
   try {
@@ -718,23 +786,21 @@ export async function apiDeleteSlot(slotId: string, userId: string = 'local_user
       headers: getAuthHeaders(),
     });
     if (res.ok) return;
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to delete slot');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
-  const data = getLocalStudentData(userId);
+  const data = getLocalStudentData(effectiveUserId);
   data.timeSlots = data.timeSlots.filter((s) => s.id !== slotId);
   if (!data.exams) data.exams = [];
-  saveLocalStudentData(userId, data);
+  saveLocalStudentData(effectiveUserId, data);
 }
 
 export async function apiAddTask(task: Omit<Task, 'id' | 'createdAt'>): Promise<Task> {
   if (isNativeApp()) {
-    try {
-      return await nativeAddTask(task);
-    } catch (e) {
-      console.warn('Native addTask failed, falling back:', e);
-    }
+    return await nativeAddTask(task);
   }
 
   try {
@@ -744,14 +810,17 @@ export async function apiAddTask(task: Omit<Task, 'id' | 'createdAt'>): Promise<
       body: JSON.stringify(task),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to add task');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
-  const userId = task.userId || 'local_user';
+  const userId = task.userId || getActiveSessionUserId();
   const data = getLocalStudentData(userId);
   const newTask: Task = {
     ...task,
+    userId,
     id: `t_${Date.now()}`,
     createdAt: getLocalDateString(),
     semesterNumber: task.semesterNumber || data.activeSemesterNumber || 1,
@@ -764,11 +833,7 @@ export async function apiAddTask(task: Omit<Task, 'id' | 'createdAt'>): Promise<
 
 export async function apiUpdateTask(task: Task): Promise<Task> {
   if (isNativeApp()) {
-    try {
-      return await nativeUpdateTask(task);
-    } catch (e) {
-      console.warn('Native updateTask failed, falling back:', e);
-    }
+    return await nativeUpdateTask(task);
   }
 
   try {
@@ -778,26 +843,25 @@ export async function apiUpdateTask(task: Task): Promise<Task> {
       body: JSON.stringify(task),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to update task');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
-  const userId = task.userId || 'local_user';
+  const userId = task.userId || getActiveSessionUserId();
   const data = getLocalStudentData(userId);
-  data.tasks = data.tasks.map((t) => (t.id === task.id ? task : t));
+  data.tasks = data.tasks.map((t) => (t.id === task.id ? { ...task, userId } : t));
   if (!data.exams) data.exams = [];
   saveLocalStudentData(userId, data);
-  return task;
+  return { ...task, userId };
 }
 
-export async function apiDeleteTask(taskId: string, userId: string = 'local_user'): Promise<void> {
+export async function apiDeleteTask(taskId: string, userId?: string): Promise<void> {
+  const effectiveUserId = userId || getActiveSessionUserId();
   if (isNativeApp()) {
-    try {
-      await nativeDeleteTask(taskId);
-      return;
-    } catch (e) {
-      console.warn('Native deleteTask failed, falling back:', e);
-    }
+    await nativeDeleteTask(taskId);
+    return;
   }
 
   try {
@@ -806,14 +870,16 @@ export async function apiDeleteTask(taskId: string, userId: string = 'local_user
       headers: getAuthHeaders(),
     });
     if (res.ok) return;
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to delete task');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
-  const data = getLocalStudentData(userId);
+  const data = getLocalStudentData(effectiveUserId);
   data.tasks = data.tasks.filter((t) => t.id !== taskId);
   if (!data.exams) data.exams = [];
-  saveLocalStudentData(userId, data);
+  saveLocalStudentData(effectiveUserId, data);
 }
 
 // ----------------------------------------------------------------------------
@@ -822,12 +888,8 @@ export async function apiDeleteTask(taskId: string, userId: string = 'local_user
 
 export async function apiGetExams(userId: string): Promise<Exam[]> {
   if (isNativeApp()) {
-    try {
-      const data = await nativeFetchStudentData(userId);
-      return data.exams || [];
-    } catch (e) {
-      console.warn('Native getExams failed, falling back:', e);
-    }
+    const data = await nativeFetchStudentData(userId);
+    return data.exams || [];
   }
 
   try {
@@ -835,21 +897,19 @@ export async function apiGetExams(userId: string): Promise<Exam[]> {
       headers: getAuthHeaders(),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to fetch exams');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
   const data = getLocalStudentData(userId);
   return data.exams || [];
 }
 
-export async function apiAddExam(exam: Omit<Exam, 'id' | 'createdAt'>): Promise<Exam> {
+export async function apiAddExam(exam: Omit<Exam, 'id' | 'createdAt'> & { id?: string }): Promise<Exam> {
   if (isNativeApp()) {
-    try {
-      return await nativeAddExam(exam);
-    } catch (e) {
-      console.warn('Native addExam failed, falling back:', e);
-    }
+    return await nativeAddExam(exam);
   }
 
   try {
@@ -859,31 +919,35 @@ export async function apiAddExam(exam: Omit<Exam, 'id' | 'createdAt'>): Promise<
       body: JSON.stringify(exam),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to add exam');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
-  const userId = exam.userId || 'local_user';
+  const userId = exam.userId || getActiveSessionUserId();
   const data = getLocalStudentData(userId);
   if (!data.exams) data.exams = [];
-  const newExam: Exam = {
+  const examId = exam.id && exam.id.length > 5 ? exam.id : `exam_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const existingIdx = data.exams.findIndex((e) => e.id === examId);
+  const savedExam: Exam = {
     ...exam,
-    id: `exam_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-    createdAt: new Date().toISOString(),
+    userId,
+    id: examId,
+    createdAt: existingIdx >= 0 ? data.exams[existingIdx].createdAt : new Date().toISOString(),
   };
-  data.exams.push(newExam);
-  if (!data.exams) data.exams = [];
+  if (existingIdx >= 0) {
+    data.exams[existingIdx] = savedExam;
+  } else {
+    data.exams.push(savedExam);
+  }
   saveLocalStudentData(userId, data);
-  return newExam;
+  return savedExam;
 }
 
 export async function apiUpdateExam(exam: Exam): Promise<Exam> {
   if (isNativeApp()) {
-    try {
-      return await nativeUpdateExam(exam);
-    } catch (e) {
-      console.warn('Native updateExam failed, falling back:', e);
-    }
+    return await nativeUpdateExam(exam);
   }
 
   try {
@@ -893,27 +957,25 @@ export async function apiUpdateExam(exam: Exam): Promise<Exam> {
       body: JSON.stringify(exam),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to update exam');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
-  const userId = exam.userId || 'local_user';
+  const userId = exam.userId || getActiveSessionUserId();
   const data = getLocalStudentData(userId);
   if (!data.exams) data.exams = [];
-  data.exams = data.exams.map((e) => (e.id === exam.id ? exam : e));
-  if (!data.exams) data.exams = [];
+  data.exams = data.exams.map((e) => (e.id === exam.id ? { ...exam, userId } : e));
   saveLocalStudentData(userId, data);
-  return exam;
+  return { ...exam, userId };
 }
 
-export async function apiDeleteExam(examId: string, userId: string = 'local_user'): Promise<void> {
+export async function apiDeleteExam(examId: string, userId?: string): Promise<void> {
+  const effectiveUserId = userId || getActiveSessionUserId();
   if (isNativeApp()) {
-    try {
-      await nativeDeleteExam(examId);
-      return;
-    } catch (e) {
-      console.warn('Native deleteExam failed, falling back:', e);
-    }
+    await nativeDeleteExam(examId);
+    return;
   }
 
   try {
@@ -922,14 +984,16 @@ export async function apiDeleteExam(examId: string, userId: string = 'local_user
       headers: getAuthHeaders(),
     });
     if (res.ok) return;
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to delete exam');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
-  const data = getLocalStudentData(userId);
+  const data = getLocalStudentData(effectiveUserId);
   if (data.exams) {
     data.exams = data.exams.filter((e) => e.id !== examId);
-    saveLocalStudentData(userId, data);
+    saveLocalStudentData(effectiveUserId, data);
   }
 }
 
@@ -939,12 +1003,8 @@ export async function apiDeleteExam(examId: string, userId: string = 'local_user
 
 export async function apiGetHolidays(userId: string): Promise<AcademicHoliday[]> {
   if (isNativeApp()) {
-    try {
-      const data = await nativeFetchStudentData(userId);
-      return data.holidays || [];
-    } catch (e) {
-      console.warn('Native getHolidays failed, falling back:', e);
-    }
+    const data = await nativeFetchStudentData(userId);
+    return data.holidays || [];
   }
 
   try {
@@ -952,8 +1012,10 @@ export async function apiGetHolidays(userId: string): Promise<AcademicHoliday[]>
       headers: getAuthHeaders(),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to fetch holidays');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
   const data = getLocalStudentData(userId);
@@ -962,11 +1024,7 @@ export async function apiGetHolidays(userId: string): Promise<AcademicHoliday[]>
 
 export async function apiAddHoliday(holiday: Omit<AcademicHoliday, 'id' | 'createdAt'>): Promise<AcademicHoliday> {
   if (isNativeApp()) {
-    try {
-      return await nativeAddHoliday(holiday);
-    } catch (e) {
-      console.warn('Native addHoliday failed, falling back:', e);
-    }
+    return await nativeAddHoliday(holiday);
   }
 
   try {
@@ -976,15 +1034,18 @@ export async function apiAddHoliday(holiday: Omit<AcademicHoliday, 'id' | 'creat
       body: JSON.stringify(holiday),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to add holiday');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
-  const userId = holiday.userId || 'local_user';
+  const userId = holiday.userId || getActiveSessionUserId();
   const data = getLocalStudentData(userId);
   if (!data.holidays) data.holidays = [];
   const newHoliday: AcademicHoliday = {
     ...holiday,
+    userId,
     id: `hol_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
     createdAt: new Date().toISOString(),
   };
@@ -993,14 +1054,11 @@ export async function apiAddHoliday(holiday: Omit<AcademicHoliday, 'id' | 'creat
   return newHoliday;
 }
 
-export async function apiDeleteHoliday(holidayId: string, userId: string = 'local_user'): Promise<void> {
+export async function apiDeleteHoliday(holidayId: string, userId?: string): Promise<void> {
+  const effectiveUserId = userId || getActiveSessionUserId();
   if (isNativeApp()) {
-    try {
-      await nativeDeleteHoliday(holidayId);
-      return;
-    } catch (e) {
-      console.warn('Native deleteHoliday failed, falling back:', e);
-    }
+    await nativeDeleteHoliday(holidayId);
+    return;
   }
 
   try {
@@ -1009,24 +1067,22 @@ export async function apiDeleteHoliday(holidayId: string, userId: string = 'loca
       headers: getAuthHeaders(),
     });
     if (res.ok) return;
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to delete holiday');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
-  const data = getLocalStudentData(userId);
+  const data = getLocalStudentData(effectiveUserId);
   if (data.holidays) {
     data.holidays = data.holidays.filter((h) => h.id !== holidayId);
-    saveLocalStudentData(userId, data);
+    saveLocalStudentData(effectiveUserId, data);
   }
 }
 
 export async function apiAddScheduleOverride(override: Omit<ScheduleOverride, 'id' | 'createdAt'>): Promise<ScheduleOverride> {
   if (isNativeApp()) {
-    try {
-      return await nativeAddScheduleOverride(override);
-    } catch (e) {
-      console.warn('Native addScheduleOverride failed, falling back:', e);
-    }
+    return await nativeAddScheduleOverride(override);
   }
 
   try {
@@ -1036,16 +1092,19 @@ export async function apiAddScheduleOverride(override: Omit<ScheduleOverride, 'i
       body: JSON.stringify(override),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to add schedule override');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
-  const userId = override.userId || 'local_user';
+  const userId = override.userId || getActiveSessionUserId();
   const data = getLocalStudentData(userId);
   if (!data.scheduleOverrides) data.scheduleOverrides = [];
   const existingIdx = data.scheduleOverrides.findIndex((o) => o.date === override.date);
   const newOverride: ScheduleOverride = {
     ...override,
+    userId,
     id: existingIdx >= 0 ? data.scheduleOverrides[existingIdx].id : `ovr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
     createdAt: new Date().toISOString(),
   };
@@ -1058,14 +1117,11 @@ export async function apiAddScheduleOverride(override: Omit<ScheduleOverride, 'i
   return newOverride;
 }
 
-export async function apiDeleteScheduleOverride(overrideId: string, userId: string = 'local_user'): Promise<void> {
+export async function apiDeleteScheduleOverride(overrideId: string, userId?: string): Promise<void> {
+  const effectiveUserId = userId || getActiveSessionUserId();
   if (isNativeApp()) {
-    try {
-      await nativeDeleteScheduleOverride(overrideId);
-      return;
-    } catch (e) {
-      console.warn('Native deleteScheduleOverride failed, falling back:', e);
-    }
+    await nativeDeleteScheduleOverride(overrideId);
+    return;
   }
 
   try {
@@ -1074,20 +1130,22 @@ export async function apiDeleteScheduleOverride(overrideId: string, userId: stri
       headers: getAuthHeaders(),
     });
     if (res.ok) return;
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to delete schedule override');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
-  const data = getLocalStudentData(userId);
+  const data = getLocalStudentData(effectiveUserId);
   if (data.scheduleOverrides) {
     data.scheduleOverrides = data.scheduleOverrides.filter((o) => o.id !== overrideId);
-    saveLocalStudentData(userId, data);
+    saveLocalStudentData(effectiveUserId, data);
   }
 }
 
 export async function apiLogAttendance(
-  userId: string, 
-  courseId: string, 
+  userId: string,
+  courseId: string,
   status: AttendanceStatus,
   date?: string,
   note?: string,
@@ -1098,11 +1156,7 @@ export async function apiLogAttendance(
   const mult = Math.max(1, Number(durationMultiplier) || 1);
   const effectiveDate = date || getLocalDateString();
   if (isNativeApp()) {
-    try {
-      return await nativeLogAttendance(userId, courseId, status, effectiveDate, note, semesterNumber, documentRef, mult);
-    } catch (e) {
-      console.warn('Native logAttendance failed, falling back:', e);
-    }
+    return await nativeLogAttendance(userId, courseId, status, effectiveDate, note, semesterNumber, documentRef, mult);
   }
 
   try {
@@ -1112,8 +1166,10 @@ export async function apiLogAttendance(
       body: JSON.stringify({ userId, courseId, status, date: effectiveDate, note, semesterNumber, documentRef, durationMultiplier: mult }),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to log attendance');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
   const data = getLocalStudentData(userId);
@@ -1196,12 +1252,8 @@ export async function apiDeleteAttendanceRecord(
   recordId: string
 ): Promise<{ deletedRecordId: string; updatedCourse?: Course }> {
   if (isNativeApp()) {
-    try {
-      const updatedCourse = await nativeDeleteAttendanceRecord(recordId);
-      return { deletedRecordId: recordId, updatedCourse };
-    } catch (e) {
-      console.warn('Native deleteAttendanceRecord failed, falling back:', e);
-    }
+    const updatedCourse = await nativeDeleteAttendanceRecord(recordId);
+    return { deletedRecordId: recordId, updatedCourse };
   }
   try {
     const res = await fetch(`${API_BASE}/attendance/${recordId}`, {
@@ -1209,8 +1261,10 @@ export async function apiDeleteAttendanceRecord(
       headers: getAuthHeaders(),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to delete attendance record');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
   const data = getLocalStudentData(userId);
@@ -1242,11 +1296,7 @@ export async function apiDeleteAttendanceRecord(
 
 export async function apiUndoAttendance(userId: string, courseId: string): Promise<{ deletedRecordId: string | null; updatedCourse: Course }> {
   if (isNativeApp()) {
-    try {
-      return await nativeUndoAttendance(userId, courseId);
-    } catch (e) {
-      console.warn('Native undoAttendance failed, falling back:', e);
-    }
+    return await nativeUndoAttendance(userId, courseId);
   }
 
   try {
@@ -1256,8 +1306,10 @@ export async function apiUndoAttendance(userId: string, courseId: string): Promi
       body: JSON.stringify({ userId, courseId }),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to undo attendance');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
   const data = getLocalStudentData(userId);
@@ -1304,14 +1356,10 @@ export async function apiUndoAttendance(userId: string, courseId: string): Promi
 
 export async function apiUpdateProfile(user: UserAccount): Promise<UserAccount> {
   if (isNativeApp()) {
-    try {
-      const updated = await nativeUpdateProfile(user.id, user);
-      if (updated) return updated;
-      await nativeSaveUser(user);
-      return user;
-    } catch (e) {
-      console.warn('Native updateProfile failed, falling back:', e);
-    }
+    const updated = await nativeUpdateProfile(user.id, user);
+    if (updated) return updated;
+    await nativeSaveUser(user);
+    return user;
   }
 
   try {
@@ -1327,8 +1375,10 @@ export async function apiUpdateProfile(user: UserAccount): Promise<UserAccount> 
       }),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to update profile');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
   saveLocalUser(user);
@@ -1337,12 +1387,8 @@ export async function apiUpdateProfile(user: UserAccount): Promise<UserAccount> 
 
 export async function apiWipeData(userId: string): Promise<void> {
   if (isNativeApp()) {
-    try {
-      await nativeWipeData(userId);
-      return;
-    } catch (e) {
-      console.warn('Native wipeData failed, falling back:', e);
-    }
+    await nativeWipeData(userId);
+    return;
   }
 
   try {
@@ -1352,8 +1398,10 @@ export async function apiWipeData(userId: string): Promise<void> {
       body: JSON.stringify({ userId }),
     });
     if (res.ok) return;
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to wipe student data');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
   saveLocalStudentData(userId, {
@@ -1371,13 +1419,9 @@ export async function apiWipeData(userId: string): Promise<void> {
 
 export async function apiRestoreStudentData(userId: string, data: StudentData): Promise<{ success: boolean; data: StudentData }> {
   if (isNativeApp()) {
-    try {
-      await nativeRestoreStudentData(userId, data);
-      const restored = await nativeFetchStudentData(userId);
-      return { success: true, data: restored };
-    } catch (e) {
-      console.warn('Native restoreStudentData failed, falling back:', e);
-    }
+    await nativeRestoreStudentData(userId, data);
+    const restored = await nativeFetchStudentData(userId);
+    return { success: true, data: restored };
   }
 
   try {
@@ -1387,8 +1431,10 @@ export async function apiRestoreStudentData(userId: string, data: StudentData): 
       body: JSON.stringify({ userId, data }),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to restore student data');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
   if (!data.exams) data.exams = [];
@@ -1401,14 +1447,7 @@ export async function apiVerifyUserCredential(
   credential: { pin?: string; password?: string }
 ): Promise<{ success: boolean; error?: string }> {
   if (isNativeApp()) {
-    try {
-      const nativeRes = await nativeVerifyUserCredential(userId, credential);
-      if (nativeRes.success || nativeRes.error !== 'User not found') {
-        return nativeRes;
-      }
-    } catch (e) {
-      console.warn('Native verifyCredential failed, falling back:', e);
-    }
+    return await nativeVerifyUserCredential(userId, credential);
   }
 
   try {
@@ -1491,13 +1530,9 @@ export async function apiDeleteAccount(
   isCurrentUser: boolean = true
 ): Promise<void> {
   if (isNativeApp()) {
-    try {
-      await nativeDeleteUser(userId);
-      purgeLocalUserArtifacts(userId, isCurrentUser);
-      return;
-    } catch (e) {
-      console.warn('Native deleteUser failed, falling back:', e);
-    }
+    await nativeDeleteUser(userId);
+    purgeLocalUserArtifacts(userId, isCurrentUser);
+    return;
   }
 
   try {
@@ -1535,12 +1570,8 @@ export async function apiDeleteAccount(
 
 export async function apiFetchSemesters(userId: string): Promise<AcademicSemester[]> {
   if (isNativeApp()) {
-    try {
-      const data = await nativeFetchStudentData(userId);
-      return data.semesters || [];
-    } catch (e) {
-      console.warn('Native fetchSemesters failed, falling back:', e);
-    }
+    const data = await nativeFetchStudentData(userId);
+    return data.semesters || [];
   }
 
   try {
@@ -1550,8 +1581,10 @@ export async function apiFetchSemesters(userId: string): Promise<AcademicSemeste
     if (res.ok) {
       return await res.json();
     }
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to load semesters');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
   const localData = getLocalStudentData(userId);
@@ -1563,12 +1596,8 @@ export async function apiBackfillSemesters(
   semesters: AcademicSemester[]
 ): Promise<{ success: boolean; semesters: AcademicSemester[] }> {
   if (isNativeApp()) {
-    try {
-      const res = await nativeBackfillSemesters(userId, semesters);
-      return { success: true, semesters: res };
-    } catch (e) {
-      console.warn('Native backfillSemesters failed, falling back:', e);
-    }
+    const res = await nativeBackfillSemesters(userId, semesters);
+    return { success: true, semesters: res };
   }
 
   try {
@@ -1580,8 +1609,10 @@ export async function apiBackfillSemesters(
     if (res.ok) {
       return await res.json();
     }
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to backfill semesters');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
   const localData = getLocalStudentData(userId);
@@ -1622,22 +1653,18 @@ export async function apiPromoteSemester(
   const nextEnd = currentSemSummary.newClassesEndDate || undefined;
 
   if (isNativeApp()) {
-    try {
-      await nativePromoteSemester(userId, nextSemesterNumber, {
-        archiveCurrent: true,
-        finalAttendancePct: currentSemSummary.finalAttendancePct,
-        creditsEarned: currentSemSummary.creditsEarned,
-        sgpa: currentSemSummary.sgpa,
-        newSemesterStartDate: nextStart,
-        newClassesEndDate: nextEnd,
-      });
-      const data = await nativeFetchStudentData(userId);
-      const users = await nativeGetUsers();
-      const updatedUser = users.find((u) => u.id === userId);
-      return { success: true, user: updatedUser || undefined, data };
-    } catch (e) {
-      console.warn('Native promoteSemester failed, falling back:', e);
-    }
+    await nativePromoteSemester(userId, nextSemesterNumber, {
+      archiveCurrent: true,
+      finalAttendancePct: currentSemSummary.finalAttendancePct,
+      creditsEarned: currentSemSummary.creditsEarned,
+      sgpa: currentSemSummary.sgpa,
+      newSemesterStartDate: nextStart,
+      newClassesEndDate: nextEnd,
+    });
+    const data = await nativeFetchStudentData(userId);
+    const users = await nativeGetUsers();
+    const updatedUser = users.find((u) => u.id === userId);
+    return { success: true, user: updatedUser || undefined, data };
   }
   try {
     const res = await fetch(`${API_BASE}/semesters/promote`, {
@@ -1654,8 +1681,10 @@ export async function apiPromoteSemester(
     if (res.ok) {
       return await res.json();
     }
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to promote semester');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
   // Local storage promotion logic
@@ -1739,13 +1768,9 @@ export async function apiApplyMidSemCatchup(
   applyToExistingCourses: boolean = true
 ): Promise<{ success: boolean; data?: StudentData; error?: string }> {
   if (isNativeApp()) {
-    try {
-      await nativeApplyMidSemCatchup(userId, catchup, applyToExistingCourses);
-      const refreshed = await nativeFetchStudentData(userId);
-      return { success: true, data: refreshed };
-    } catch (e: any) {
-      console.warn('Native applyMidSemCatchup failed, falling back:', e);
-    }
+    await nativeApplyMidSemCatchup(userId, catchup, applyToExistingCourses);
+    const refreshed = await nativeFetchStudentData(userId);
+    return { success: true, data: refreshed };
   }
 
   try {
@@ -1755,8 +1780,10 @@ export async function apiApplyMidSemCatchup(
       body: JSON.stringify({ ...catchup, applyToExistingCourses }),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to apply mid-semester catchup');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
   const data = getLocalStudentData(userId);
@@ -1877,11 +1904,7 @@ export async function apiApplyMidSemCatchup(
 
 export async function apiSaveAssessmentScheme(scheme: CourseAssessmentScheme): Promise<CourseAssessmentScheme> {
   if (isNativeApp()) {
-    try {
-      return await nativeSaveAssessmentScheme(scheme);
-    } catch (e) {
-      console.warn('Native SQLite scheme save failed, falling back:', e);
-    }
+    return await nativeSaveAssessmentScheme(scheme);
   }
 
   try {
@@ -1891,51 +1914,50 @@ export async function apiSaveAssessmentScheme(scheme: CourseAssessmentScheme): P
       body: JSON.stringify(scheme),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to save assessment scheme');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
-  if (scheme.userId) {
-    const data = getLocalStudentData(scheme.userId);
-    if (!data.assessmentSchemes) data.assessmentSchemes = [];
-    const idx = data.assessmentSchemes.findIndex((s) => s.courseId === scheme.courseId);
-    const id = scheme.id || `sch_${Date.now()}`;
-    const updatedScheme = { ...scheme, id };
-    if (idx >= 0) {
-      data.assessmentSchemes[idx] = updatedScheme;
-    } else {
-      data.assessmentSchemes.push(updatedScheme);
-    }
-    saveLocalStudentData(scheme.userId, data);
-    return updatedScheme;
+  const userId = scheme.userId || getActiveSessionUserId();
+  const data = getLocalStudentData(userId);
+  if (!data.assessmentSchemes) data.assessmentSchemes = [];
+  const idx = data.assessmentSchemes.findIndex((s) => s.courseId === scheme.courseId);
+  const id = scheme.id || `sch_${Date.now()}`;
+  const updatedScheme = { ...scheme, userId, id };
+  if (idx >= 0) {
+    data.assessmentSchemes[idx] = updatedScheme;
+  } else {
+    data.assessmentSchemes.push(updatedScheme);
   }
-
-  return scheme;
+  saveLocalStudentData(userId, data);
+  return updatedScheme;
 }
 
-export async function apiDeleteAssessmentScheme(schemeId: string, userId: string): Promise<void> {
+export async function apiDeleteAssessmentScheme(schemeId: string, userId?: string): Promise<void> {
+  const effectiveUserId = userId || getActiveSessionUserId();
   if (isNativeApp()) {
-    try {
-      await nativeDeleteAssessmentScheme(schemeId, userId);
-      return;
-    } catch (e) {
-      console.warn('Native SQLite scheme delete failed, falling back:', e);
-    }
+    await nativeDeleteAssessmentScheme(schemeId, effectiveUserId);
+    return;
   }
 
   try {
-    await fetch(`${API_BASE}/assessment-schemes/${schemeId}`, {
+    const res = await fetch(`${API_BASE}/assessment-schemes/${schemeId}`, {
       method: 'DELETE',
       headers: getAuthHeaders(),
     });
-  } catch {
-    // Fallback to local storage
+    if (res.ok) return;
+    throw await buildServerRejectionError(res, 'Failed to delete assessment scheme');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
-  const data = getLocalStudentData(userId);
+  const data = getLocalStudentData(effectiveUserId);
   if (data.assessmentSchemes) {
     data.assessmentSchemes = data.assessmentSchemes.filter((s) => s.id !== schemeId);
-    saveLocalStudentData(userId, data);
+    saveLocalStudentData(effectiveUserId, data);
   }
 }
 
@@ -1945,11 +1967,7 @@ export async function apiDeleteAssessmentScheme(schemeId: string, userId: string
 
 export async function apiSaveAssessmentItem(item: AssessmentItem): Promise<AssessmentItem> {
   if (isNativeApp()) {
-    try {
-      return await nativeSaveAssessmentItem(item);
-    } catch (e) {
-      console.warn('Native SQLite assessment item save failed, falling back:', e);
-    }
+    return await nativeSaveAssessmentItem(item);
   }
 
   try {
@@ -1959,55 +1977,44 @@ export async function apiSaveAssessmentItem(item: AssessmentItem): Promise<Asses
       body: JSON.stringify(item),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to save assessment item');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
-  if (item.userId) {
-    const data = getLocalStudentData(item.userId);
-    if (!data.assessments) data.assessments = [];
-    const id = item.id && item.id.length > 5 ? item.id : `as_${Date.now()}`;
-    const updatedItem = { ...item, id };
-    const idx = data.assessments.findIndex((a) => a.id === id);
-    if (idx >= 0) {
-      data.assessments[idx] = updatedItem;
-    } else {
-      data.assessments.push(updatedItem);
-    }
-    saveLocalStudentData(item.userId, data);
-    return updatedItem;
+  const userId = item.userId || getActiveSessionUserId();
+  const data = getLocalStudentData(userId);
+  if (!data.assessments) data.assessments = [];
+  const id = item.id && item.id.length > 5 ? item.id : `as_${Date.now()}`;
+  const updatedItem = { ...item, userId, id };
+  const idx = data.assessments.findIndex((a) => a.id === id);
+  if (idx >= 0) {
+    data.assessments[idx] = updatedItem;
+  } else {
+    data.assessments.push(updatedItem);
   }
-
-  return item;
+  saveLocalStudentData(userId, data);
+  return updatedItem;
 }
 
 export async function apiDeleteAssessmentItem(itemId: string, userId?: string): Promise<void> {
-  let resolvedUserId = userId;
-  if (!resolvedUserId && typeof window !== 'undefined') {
-    try {
-      const rawSession = localStorage.getItem('academiasync_active_user_v3');
-      resolvedUserId = rawSession ? JSON.parse(rawSession)?.id : undefined;
-    } catch {
-      resolvedUserId = undefined;
-    }
-  }
-  const effectiveUserId = resolvedUserId || 'default_user';
+  const effectiveUserId = userId || getActiveSessionUserId();
   if (isNativeApp()) {
-    try {
-      await nativeDeleteAssessmentItem(itemId, effectiveUserId);
-      return;
-    } catch (e) {
-      console.warn('Native SQLite assessment item delete failed, falling back:', e);
-    }
+    await nativeDeleteAssessmentItem(itemId, effectiveUserId);
+    return;
   }
 
   try {
-    await fetch(`${API_BASE}/assessments/${itemId}`, {
+    const res = await fetch(`${API_BASE}/assessments/${itemId}`, {
       method: 'DELETE',
       headers: getAuthHeaders(),
     });
-  } catch {
-    // Fallback to local storage
+    if (res.ok) return;
+    throw await buildServerRejectionError(res, 'Failed to delete assessment item');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
   const data = getLocalStudentData(effectiveUserId);
@@ -2023,11 +2030,7 @@ export async function apiDeleteAssessmentItem(itemId: string, userId?: string): 
 
 export async function apiSaveAttendancePolicy(policy: UserAttendancePolicy): Promise<UserAttendancePolicy> {
   if (isNativeApp()) {
-    try {
-      return await nativeSaveAttendancePolicy(policy);
-    } catch (e) {
-      console.warn('Native SQLite policy save failed, falling back:', e);
-    }
+    return await nativeSaveAttendancePolicy(policy);
   }
 
   try {
@@ -2037,24 +2040,25 @@ export async function apiSaveAttendancePolicy(policy: UserAttendancePolicy): Pro
       body: JSON.stringify(policy),
     });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to local storage
+    throw await buildServerRejectionError(res, 'Failed to save attendance policy');
+  } catch (err: any) {
+    if (err?.isServerRejection) throw err;
+    // Network unreachable: fallback to local storage
   }
 
-  if (policy.userId) {
-    const data = getLocalStudentData(policy.userId);
-    data.attendancePolicy = policy;
-    saveLocalStudentData(policy.userId, data);
+  const userId = policy.userId || getActiveSessionUserId();
+  const data = getLocalStudentData(userId);
+  data.attendancePolicy = { ...policy, userId };
+  saveLocalStudentData(userId, data);
 
-    const user = getLocalUser(policy.userId);
-    if (user) {
-      user.targetCgpa = policy.targetCgpa;
-      user.gradingScale = policy.gradingScale;
-      saveLocalUser(user);
-    }
+  const user = getLocalUser(userId);
+  if (user) {
+    user.targetCgpa = policy.targetCgpa;
+    user.gradingScale = policy.gradingScale;
+    saveLocalUser(user);
   }
 
-  return policy;
+  return { ...policy, userId };
 }
 
 // ----------------------------------------------------------------------------

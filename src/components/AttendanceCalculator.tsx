@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { AttendanceSimulatorModal } from './AttendanceSimulatorModal';
+import { useConfirm } from './ConfirmDialog';
 
 interface AttendanceCalculatorProps {
   user: UserAccount;
@@ -66,6 +67,7 @@ export function AttendanceCalculator({
   onOpenAddCourse,
   onOpenHistory,
 }: AttendanceCalculatorProps) {
+  const { confirm, showAlert } = useConfirm();
   const collegeMin = user.collegeMinAttendance || user.targetAttendance || 75;
   const personalGoal = user.personalGoalAttendance || collegeMin;
 
@@ -518,10 +520,10 @@ export function AttendanceCalculator({
                       className="px-1.5 py-0.5 bg-black/40 border border-white/20 rounded text-[11px] text-white focus:outline-none"
                     />
                     <button
-                      onClick={() => {
+                      onClick={async () => {
                         if (onUpdateUser) {
                           if (tempClassesStart && user.classesEndDate && user.classesEndDate < tempClassesStart) {
-                            alert('Classes Start Date cannot be later than Classes End Date.');
+                            await showAlert('Classes Start Date cannot be later than Classes End Date.', 'Invalid Date');
                             return;
                           }
                           onUpdateUser({ ...user, semesterStartDate: tempClassesStart || undefined });
@@ -565,10 +567,10 @@ export function AttendanceCalculator({
                       className="px-1.5 py-0.5 bg-black/40 border border-white/20 rounded text-[11px] text-white focus:outline-none"
                     />
                     <button
-                      onClick={() => {
+                      onClick={async () => {
                         if (onUpdateUser) {
                           if (tempClassesEnd && user.semesterStartDate && tempClassesEnd < user.semesterStartDate.split('T')[0]) {
-                            alert('Classes End Date cannot be earlier than Classes Start Date.');
+                            await showAlert('Classes End Date cannot be earlier than Classes Start Date.', 'Invalid Date');
                             return;
                           }
                           onUpdateUser({ ...user, classesEndDate: tempClassesEnd || undefined });
@@ -1360,8 +1362,13 @@ export function AttendanceCalculator({
                 {onDeleteCourse && (
                   <button
                     type="button"
-                    onClick={() => {
-                      if (window.confirm(`Delete course ${editingCourse.code} (${editingCourse.name}) and all its timetable class slots?`)) {
+                    onClick={async () => {
+                      const ok = await confirm({
+                        title: 'Delete Course?',
+                        message: `Delete course ${editingCourse.code} (${editingCourse.name}) and all its timetable class slots?`,
+                        confirmLabel: 'Delete',
+                      });
+                      if (ok) {
                         onDeleteCourse(editingCourse.id);
                         setEditingCourse(null);
                       }

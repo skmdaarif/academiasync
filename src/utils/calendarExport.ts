@@ -113,10 +113,16 @@ export function downloadFile(content: string, filename: string, type: string = '
   const link = document.createElement('a');
   link.href = url;
   link.setAttribute('download', filename);
+  link.style.display = 'none';
   document.body.appendChild(link);
   link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  // Defer cleanup so Safari/WKWebView finishes initiating the blob download before revocation
+  setTimeout(() => {
+    if (link.parentNode) {
+      link.parentNode.removeChild(link);
+    }
+    URL.revokeObjectURL(url);
+  }, 1500);
 }
 
 /**

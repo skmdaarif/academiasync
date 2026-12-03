@@ -10,6 +10,7 @@ export function getDemoStudentUser(): UserAccount {
     branch: 'Computer Science & Engineering',
     degreeType: 'B.Tech / B.E. (4 Years - 8 Semesters)',
     semester: 'Semester 5',
+    activeSemesterNumber: 5,
     totalSemesters: 8,
     collegeMinAttendance: 75,
     personalGoalAttendance: 85,
@@ -198,11 +199,24 @@ export function getDemoStudentData(): StudentData {
   ];
 
   return {
-    courses,
-    timeSlots,
-    tasks,
-    attendanceRecords,
+    courses: courses.map((c) => ({ ...c, userId: 'demo-student-user-001', semesterNumber: 5 })),
+    timeSlots: timeSlots.map((s) => ({ ...s, userId: 'demo-student-user-001', semesterNumber: 5 })),
+    tasks: tasks.map((t) => ({ ...t, userId: 'demo-student-user-001', semesterNumber: 5 })),
+    attendanceRecords: attendanceRecords.map((a) => ({ ...a, userId: 'demo-student-user-001', semesterNumber: 5 })),
+    semesters: [
+      {
+        id: 'sem_demo_5',
+        userId: 'demo-student-user-001',
+        semesterNumber: 5,
+        title: 'Semester 5',
+        status: 'active',
+        creditsEarned: 0,
+      },
+    ],
+    exams: [],
+    holidays: [],
     scheduleOverrides: [],
+    activeSemesterNumber: 5,
     theme: 'dark-slate',
     activeView: 'dashboard',
   };

@@ -220,6 +220,7 @@ export type ThemeKey =
   | 'light-minimal';
 
 export interface StudentData {
+  profile?: UserAccount;
   courses: Course[];
   timeSlots: TimeSlot[];
   tasks: Task[];

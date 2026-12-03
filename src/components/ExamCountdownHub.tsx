@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { formatTime12h, getLocalDateString } from '../utils/timeUtils';
 import { ExamPrintModal } from './ExamPrintModal';
+import { useConfirm } from './ConfirmDialog';
 import confetti from 'canvas-confetti';
 
 interface ExamCountdownHubProps {
@@ -50,9 +51,15 @@ interface TimeRemaining {
   isToday: boolean;
 }
 
-function calculateTimeLeft(targetDate: string, targetTime: string = '09:00'): TimeRemaining {
+function calculateTimeLeft(targetDate?: string, targetTime: string = '09:00'): TimeRemaining {
+  if (!targetDate) {
+    return { days: 0, hours: 0, minutes: 0, seconds: 0, isPast: false, isToday: false };
+  }
   const [y, m, d] = targetDate.split('-').map(Number);
-  const [hh, mm] = targetTime.split(':').map(Number);
+  if (!y || !m || !d) {
+    return { days: 0, hours: 0, minutes: 0, seconds: 0, isPast: false, isToday: false };
+  }
+  const [hh, mm] = (targetTime || '09:00').split(':').map(Number);
   const target = new Date(y, m - 1, d, hh || 9, mm || 0, 0).getTime();
   const now = new Date().getTime();
   const diff = target - now;
@@ -93,6 +100,7 @@ export function ExamCountdownHub({
   onDeleteExam,
   onNavigateToGradeHub,
 }: ExamCountdownHubProps) {
+  const { confirm } = useConfirm();
   const [, setTick] = useState(0);
   const [activeTab, setActiveTab] = useState<'all' | ExamCategory>('all');
   const [activeTypeFilter, setActiveTypeFilter] = useState<'all' | ExamType>('all');
@@ -140,16 +148,13 @@ export function ExamCountdownHub({
   const nativeExams = state.exams || [];
 
   // Filter exams based on selected tabs
-  const filteredExams = nativeExams.filter((ex) => {
-    if (activeTab !== 'all' && ex.examCategory !== activeTab) return false;
-    if (activeTypeFilter !== 'all' && ex.examType !== activeTypeFilter) return false;
-    return true;
-  }).sort((a, b) => new Date(a.examDate).getTime() - new Date(b.examDate).getTime());
-
-  // Also include backward-compatible task exams if any exist and user selected 'all'
-  const legacyTaskExams = (state.tasks || [])
-    .filter((t) => t.category === 'exam' || t.category === 'quiz')
-    .sort((a, b) => new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime());
+  const filteredExams = nativeExams
+    .filter((ex) => {
+      if (activeTab !== 'all' && ex.examCategory !== activeTab) return false;
+      if (activeTypeFilter !== 'all' && ex.examType !== activeTypeFilter) return false;
+      return true;
+    })
+    .sort((a, b) => new Date(a.examDate || 0).getTime() - new Date(b.examDate || 0).getTime());
 
   const openCreateModal = () => {
     setEditingExam(null);
@@ -399,8 +404,14 @@ export function ExamCountdownHub({
                       </button>
                       {onDeleteExam && (
                         <button
-                          onClick={() => {
-                            if (window.confirm(`Delete exam "${exam.title}"?`)) {
+                          type="button"
+                          onClick={async () => {
+                            const ok = await confirm({
+                              title: 'Delete Exam?',
+                              message: `Delete exam "${exam.title}"?`,
+                              confirmLabel: 'Delete',
+                            });
+                            if (ok) {
                               onDeleteExam(exam.id);
                             }
                           }}

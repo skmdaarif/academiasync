@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { StudentData, AttendanceStatus, Course } from '../types';
 import { THEMES } from '../styles/themes';
 import { getLocalDateString } from '../utils/timeUtils';
+import { useConfirm } from './ConfirmDialog';
 import { 
   X, 
   Calendar, 
@@ -33,6 +34,7 @@ export function AttendanceHistoryModal({
   onLogAttendance,
   onDeleteRecord,
 }: AttendanceHistoryModalProps) {
+  const { confirm } = useConfirm();
   const theme = THEMES[state.theme] || THEMES['dark-slate'];
   const courseMap = new Map<string, Course>(state.courses.map((c) => [c.id, c]));
 
@@ -427,8 +429,13 @@ export function AttendanceHistoryModal({
                   </div>
 
                   <button
-                    onClick={() => {
-                      if (window.confirm(`Delete attendance entry for ${course?.code || 'course'} on ${rec.date}? This will re-adjust your attendance count.`)) {
+                    onClick={async () => {
+                      const ok = await confirm({
+                        title: 'Delete Attendance Record?',
+                        message: `Delete attendance entry for ${course?.code || 'course'} on ${rec.date}? This will re-adjust your attendance count.`,
+                        confirmLabel: 'Delete',
+                      });
+                      if (ok) {
                         onDeleteRecord(rec.id);
                       }
                     }}
